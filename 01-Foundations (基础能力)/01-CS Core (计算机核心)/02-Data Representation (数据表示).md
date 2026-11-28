@@ -1,6 +1,6 @@
 ---
-study_stage: backlog
-review_due:
+study_stage: D30
+review_due: 2026-11-30
 tags: [topic/systems]
 ---
 
