@@ -117,3 +117,31 @@ fixture 不应隐藏断言或创建与当前测试无关的大量对象。若读
 
 > [!note]- 参考答案
 > 替身只模拟设定契约，可能漏掉序列化、事务、超时和错误形态；fixture 应隔离资源并清理，关键边界仍需真实依赖集成测试。
+
+# 跟做：四种 JSON 路径与异常契约
+
+将本节代码接在上面的 `load_config` 示例后，保存为 `test_config.py`，运行 `python -m pytest -q test_config.py`。前者定义被测函数和已有测试；下面补齐题目要求。缺失文件保留 `FileNotFoundError`，因为它不是 JSON 格式错误。
+
+```python
+def test_loader_accepts_object(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"port": 80}', encoding="utf-8")
+    assert load_config(path) == {"port": 80}
+
+def test_loader_rejects_array_root(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('[]', encoding="utf-8")
+    with pytest.raises(ValueError, match="config root must be an object"):
+        load_config(path)
+
+def test_loader_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_config(tmp_path / "missing.json")
+```
+
+已有 `test_loader_rejects_bad_json` 是第四例。它检查公共异常而非依赖解析器细节；仍可通过 `__cause__` 获取原始错误。端口例子的缺口：`0`、`65536` 应抛 `ValueError`；非数字也会由 `int` 抛出 `ValueError`，但错误信息不一定是 out of range。
+
+> [!question]- 自测与答案
+> 为什么替身测试通过不能证明真实 HTTP 协议兼容？
+>
+> 替身只实现测试作者假设的契约；真实服务可能有不同编码、状态码或超时。需用本地真实服务或隔离的契约环境补验。`yield` fixture 若在 yield 之前失败，yield 后的清理不会执行；已成功建立的其他 fixture 仍会清理，因此分步骤管理资源。

@@ -108,6 +108,52 @@ def timed(func: Callable[P, R]) -> Callable[P, R]:
 
 **参考资料：** [Python Tutorial: Defining Functions](https://docs.python.org/3/tutorial/controlflow.html#defining-functions) · [Python FAQ: Why do lambdas defined in a loop return the same result?](https://docs.python.org/3/faq/programming.html#why-do-lambdas-defined-in-a-loop-with-different-values-all-return-the-same-result)
 
+# 用调用结果验证作用域与包装
+
+把默认参数看成函数创建时保存的对象，把闭包看成对外围绑定的访问：二者都能跨调用存活，但来源不同。以下程序包含有意错误的实现和修正，断言展示两者差异。
+
+```python
+from functools import wraps
+
+def bad_add(value, items=[]):
+    items.append(value)
+    return items
+
+def good_add(value, items=None):
+    if items is None:
+        items = []
+    items.append(value)
+    return items
+
+assert bad_add(1) == [1]
+assert bad_add(2) == [1, 2]  # 意外共享
+assert good_add(1) == [1] and good_add(2) == [2]
+bad = [lambda: i for i in range(3)]
+good = [lambda i=i: i for i in range(3)]
+assert [f() for f in bad] == [2, 2, 2]
+assert [f() for f in good] == [0, 1, 2]
+
+def decorate(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        return func(*args, **kwargs)
+    return wrapper
+
+@decorate
+def divide(a, b):
+    return a / b
+
+assert divide(6, 2) == 3 and divide.__name__ == "divide"
+try:
+    divide(1, 0)
+except ZeroDivisionError:
+    pass
+else:
+    raise AssertionError("包装器不能吞掉异常")
+```
+
+`wraps` 保留元数据和 `__wrapped__`，不自动让同步包装器正确计量异步函数的执行：包装 `async def` 需要异步 wrapper 并 `await`。默认参数固定的是对象引用，不是对象的深拷贝。
+
 # 考察题目
 
 ## 1. 修错：默认参数与缺省值

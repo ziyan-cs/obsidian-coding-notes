@@ -15,7 +15,7 @@ tags: [topic/cloud-native, topic/security]
 
 # 多环境交付
 
-开发、测试和生产应尽量使用相同产物与部署机制，差异只保留规模、端点、权限和明确功能开关。复制整套配置会让修复无法同步。
+开发、测试和生产应尽量使用相同产物与部署机制，差异应显式且尽可能少，例如规模、端点、权限和明确功能开关；还可能有合规、拓扑等必要差异。复制整套配置会让修复无法同步。
 
 功能开关需要负责人、过期时间和监控。长期保留的开关会形成难以测试的组合状态。
 
@@ -63,6 +63,28 @@ same artifact digest
 # 变更安全
 
 配置变更也需要评审、灰度、回滚和审计。兼容性涉及旧实例、新实例和共享数据；“只改 YAML”并不代表风险低。
+
+# 一次配置和策略变更
+
+假设生产数据库连接上限 100，其中其他应用与运维预留 20；订单服务最多 4 个实例，每实例连接池上限 15，则预算为 4 × 15 = 60，不超过剩余 80。若滚动发布允许额外 2 个实例，峰值变为 6 × 15 = 90，超出剩余预算；应降低池大小、减少峰值实例数或调整数据库容量，并考虑重试和连接泄漏。只验证单实例配置会漏掉这个失败场景。
+
+动态配置先解析、校验并完整生成新版本，再原子替换；失败保留上次有效值并告警。启动必需配置缺失应失败，但动态配置服务故障不一定要杀掉正在服务的进程：是否使用旧值须按安全性和业务时效决定。生产秘密应经受控秘密系统传递；环境变量不是天然保密边界，可能通过进程环境、诊断或日志暴露。
+
+以下 Python 是**教学模型，不是 Kubernetes 策略引擎**：输入副本峰值、单实例连接池上限与可用预算，断言允许和拒绝案例；不访问任何服务。实际预算还须纳入其他客户端、发布 surge、后台任务及数据库实际限制。
+
+```python
+def within_budget(peak_instances, pool_max, budget):
+    if min(peak_instances, pool_max, budget) < 0:
+        raise ValueError("values must be non-negative")
+    return peak_instances * pool_max <= budget
+
+assert within_budget(4, 15, 80) is True
+assert within_budget(6, 15, 80) is False
+assert within_budget(4, 20, 80) is True
+print("allow, deny, boundary: OK")
+```
+
+Kubernetes 的 `ValidatingAdmissionPolicy` 自 v1.30 稳定；至少需要策略及对应 binding 才生效。`Deny` 与 `Warn` 不能同时配置；`Audit` 仅记录，`Warn` 返回警告。`failurePolicy` 处理表达式求值等策略失败，与表达式正常返回 false 后 binding 的 `validationActions` 不同；具体作用域、操作和版本需核实。Admission 检查匹配的请求，不会自动修复历史对象；运行时审计和既有资源扫描仍需单独配置。参见 [Kubernetes 官方说明](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)。
 
 # 考察题目
 

@@ -19,7 +19,7 @@ admission -> queue -> batch -> prefill -> decode -> stream
 
 # 批处理
 
-静态 batch 等待凑齐请求，简单但增加延迟；连续批处理在序列完成后动态加入新请求，提高利用率但调度更复杂。超长序列会占用 KV cache 并影响其他请求，需要长度分桶、配额或抢占策略。
+静态 batch 的成员在执行期间固定；若为凑批而等待，会增加延迟；连续批处理在序列完成后动态加入新请求，提高利用率但调度更复杂。超长序列会占用 KV cache 并影响其他请求，需要长度分桶、配额或抢占策略。
 
 # 缓存
 
@@ -67,6 +67,23 @@ KV bytes ≈ 2 × layers × tokens × kv_heads × head_dim × bytes_per_element
 
 **参考资料：** [NVIDIA Triton: Dynamic Batching and Concurrent Model Execution](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/tutorials/Conceptual_Guide/Part_2-improving_resource_utilization/README.html)
 
+# 从请求到容量：一个可算的模型
+
+先区分三个时间：排队到开始执行、prefill 处理输入到首 token（TTFT 还含网络和排队），decode 产生后续 token；端到端还包括返回和可能的工具调用。连续批处理通常在生成迭代间安排新序列；具体何时准入、是否抢占由实现决定。静态批次一般成员固定，是否等满取决于调度策略，不能认为所有实现都必须等满。Triton 文档中的 dynamic batching 主要针对无状态模型，不等同于 LLM 的连续批处理（[官方文档](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/tutorials/Conceptual_Guide/Part_2-improving_resource_utilization/README.html)，核验 2026-11-30，具体行为以所用版本为准）。
+
+下面是**容量算术模型，不是推理服务器或性能预测**。假设 32 层、8 个 KV 头、每头 128 维、2 字节、4096 token；忽略其他显存及分页。运行 `python3`：
+
+```python
+layers, heads, dim, width = 32, 8, 128, 2
+def kv(tokens):
+    return 2 * layers * tokens * heads * dim * width
+assert kv(4096) == 536870912  # 512 MiB
+assert kv(8192) == 2 * kv(4096)  # 反例：上下文翻倍并非显存不变
+print(kv(4096) // 1024**2, kv(8192) // 1024**2)
+```
+
+预期 `512 1024`。这里的 tokens 是**当前已缓存总长度**，通常随生成增长；模型权重、临时区、预留和碎片都不在结果中，也不能推出实际并发数。缓存命中还需匹配所有会改变结果的输入及有效权限；随机采样或外部工具状态变化时，同文本也未必可安全复用。KV 缓存与完整回答缓存不是同一物品：前者复用中间状态，后者直接复用输出。
+
 # 考察题目
 
 ## 1. 动手题
@@ -81,4 +98,4 @@ KV bytes ≈ 2 × layers × tokens × kv_heads × head_dim × bytes_per_element
 批处理提高吞吐，为何可能让单请求尾延迟变差？
 
 > [!note]- 参考答案
-> 请求需等待凑批且共享计算资源；应测排队、批次大小、吞吐与分位延迟，结合超时预算和缓存命中率选择策略。
+> 请求可能因凑批而额外等待，且共享计算资源可能互相干扰；应测排队、批次大小、吞吐与分位延迟，结合超时预算和缓存命中率选择策略。

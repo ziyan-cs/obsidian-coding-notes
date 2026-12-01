@@ -98,6 +98,38 @@ CMakeToolchain
 
 为一个只有 fmt 依赖的程序分别使用系统安装的 Config 包与一个包管理器配置；记录 `fmt::fmt` 的头文件来源、最终链接命令和依赖版本。切换来源时使用独立 build 目录，并通过程序运行验证，不仅看“配置成功”。
 
+# 离线练习：亲手观察 Config 包发现
+
+下例用本地伪造的包配置演示 **Config 发现与 usage requirement**，不代表安装或验证第三方 fmt；无需网络。进入空目录执行：
+
+```bash
+mkdir -p prefix/lib/cmake/Tiny prefix/include/tiny app
+printf '#pragma once\ninline int answer() { return 42; }\n' > prefix/include/tiny/value.hpp
+cat > prefix/lib/cmake/Tiny/TinyConfig.cmake <<'EOF'
+get_filename_component(_tiny_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+add_library(Tiny::Tiny INTERFACE IMPORTED)
+set_target_properties(Tiny::Tiny PROPERTIES
+  INTERFACE_INCLUDE_DIRECTORIES "${_tiny_prefix}/include")
+EOF
+cat > app/CMakeLists.txt <<'EOF'
+cmake_minimum_required(VERSION 3.20)
+project(Consumer LANGUAGES CXX)
+find_package(Tiny CONFIG REQUIRED)
+add_executable(consumer main.cpp)
+target_link_libraries(consumer PRIVATE Tiny::Tiny)
+EOF
+cat > app/main.cpp <<'EOF'
+#include <tiny/value.hpp>
+#include <iostream>
+int main() { std::cout << answer() << '\n'; }
+EOF
+cmake -S app -B build -DCMAKE_PREFIX_PATH="$PWD/prefix"
+cmake --build build --verbose
+./build/consumer
+```
+
+预期输出 `42`，编译命令包含本地 `prefix/include`。再使用**新**目录运行 `cmake -S app -B missing -DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE -DCMAKE_FIND_USE_CMAKE_SYSTEM_PATH=FALSE`；在没有其他 Tiny 包搜索注入的隔离环境中应因找不到 Tiny 而失败。禁用系统搜索路径可能也影响工具链发现，必要时事先显式指定生成器、编译器及构建工具；诊断应确认失败实际发生在 `find_package(Tiny)`。旧构建目录可能缓存 `Tiny_DIR`，删除前缀变量并不足以形成可靠对照。此练习是 header-only 包，不能证明真实二进制库的 ABI 兼容，也不验证 FetchContent 或包管理器。
+
 # 检查理解
 
 1. `find_package`、FetchContent 和包管理器分别负责什么？
@@ -132,3 +164,5 @@ CMakeToolchain
 
 > [!note]- 参考答案
 > 检查 find_package 的配置包路径、版本、工具链和锁定信息；区分系统安装包、FetchContent、包管理器和源码内依赖，确保 CI 与本地输入一致。
+
+> 相关：[[02-CMake and Dependencies (CMake 与依赖)]]

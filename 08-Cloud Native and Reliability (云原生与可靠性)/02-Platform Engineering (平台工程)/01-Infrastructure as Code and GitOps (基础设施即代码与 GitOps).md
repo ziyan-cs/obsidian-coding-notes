@@ -26,7 +26,7 @@ change -> validate -> plan/diff -> review -> apply/reconcile
 
 # GitOps 边界
 
-Git 仓库保存期望状态，集群内控制器拉取并协调。凭据不应以明文提交；使用外部秘密系统、加密清单或运行时注入。紧急手工修改会产生 drift，事后必须回写声明或撤销。
+常见实现中 Git 仓库保存期望状态，集群内控制器拉取并协调。凭据不应以明文提交；使用外部秘密系统、加密清单或运行时注入。紧急手工修改会产生 drift，事后必须回写声明或撤销。
 
 多环境应复用基础配置并显式表达差异，避免复制整套 YAML。版本升级先在较小环境验证，再逐步推进。
 
@@ -55,7 +55,7 @@ Git desired state -> reconciler -> cluster actual state
 - 从空环境创建资源，再销毁并重建，验证文档和依赖是否完整。
 - 手工修改一个标签或副本数，观察 drift 如何被发现和纠正。
 - 制造并发 apply，验证远端锁与失败恢复。
-- 模拟控制器不可用，确认现有 workload 不会因此停止，但新变更无法收敛。
+- 模拟控制器不可用，观察现有 workload 是否仍能服务，以及新变更能否收敛；结果取决于运行时依赖。
 - 对删除数据库、放开公网访问等高风险 plan 设置人工批准和策略阻断。
 
 官方参考：[OpenGitOps Principles](https://opengitops.dev/)、[Terraform State](https://developer.hashicorp.com/terraform/language/state)。
@@ -69,6 +69,14 @@ Git desired state -> reconciler -> cluster actual state
 - 手工漂移能否被发现并处理？
 
 **参考资料：** [OpenGitOps Principles](https://opengitops.dev/)
+
+# 从一次漂移理解各方职责
+
+假设 Git 声明副本数为 3，操作员临时改成 5：控制器**可能**发现差异并按配置恢复 3，也可能只报告差异或忽略该字段；具体取决于同步策略、字段所有权和权限。若控制器读取不到仓库或 API 拒绝写入，则 Git 已变更但实际未变是**协调失败**，并非必然是人工漂移。排查顺序：核对目标环境与 Git revision → 查看控制器同步/健康状态和错误 → 比较实际对象与声明 → 检查 API 权限、策略和依赖 → 决定回写或回退。
+
+Terraform state 主要映射配置中的资源地址到实际对象并缓存属性与元数据；依赖信息也可能保存在其中，但它不是环境的完整备份。默认 `terraform plan` 会刷新已有远端对象、比较配置与 state 并提出操作；`-refresh=false` 会跳过默认刷新，可能漏掉外部变化。`plan` 本身不执行所提议的资源变更，但会读取远端，并不应视作安全或权限证明；审批后到应用前环境仍可能变化。见 [Terraform plan 官方说明](https://developer.hashicorp.com/terraform/cli/commands/plan)。
+
+GitOps 的标准是声明式、版本化且不可变、自动拉取、持续协调；Git 是常见状态源，并非标准限定的唯一存储。集群内控制器是常见部署方式，不是唯一实现。[OpenGitOps v1.0.0 原则](https://opengitops.dev/)。上图的 status 箭头表示状态反馈供人或系统观察，**不表示控制器必然自动提交 Git**。销毁重建不能恢复未备份的数据或外部依赖，回滚声明也不能自动撤销数据库迁移和外部副作用。
 
 # 考察题目
 

@@ -16,7 +16,7 @@ tags: [language/go, topic/build]
 - **package**：同一目录内、同一个 `package` 名的 Go 文件组成的编译单元。
 - **import path**：引用 package 的路径，例如 `example.com/app/internal/user`。
 
-如果 module 未来会被其他项目依赖，module path 应是可定位的规范路径；主版本为 v2 及以上时，path 需要包含 `/vN` 后缀。`go.mod` 记录当前 module path、所需 Go 最低版本和依赖约束，`go.sum` 保存模块内容校验信息；二者都应由 Go 工具维护并提交。
+如果 module 未来会被其他项目依赖，module path 应是可定位的规范路径；主版本为 v2 及以上时，通常 path 需要包含 `/vN` 后缀；`gopkg.in` 等存在特殊路径规则，详见模块参考。`go.mod` 记录当前 module path、所需 Go 最低版本和依赖约束，`go.sum` 保存模块内容校验信息；二者都应由 Go 工具维护并提交。
 
 ```text
 todo-api/
@@ -58,6 +58,26 @@ todo-api/
 - [go.mod file reference](https://go.dev/doc/modules/gomod-ref)
 
 **参考资料：** 下一步：[05-Errors Panic Defer and Resource Safety (错误、panic、defer 与资源安全)](<./05-Errors Panic Defer and Resource Safety (错误、panic、defer 与资源安全).md>)
+
+# 动手：从零建包并验证
+
+以下命令在**新的空临时目录**执行，不依赖网络。`module` 路径是导入前缀，`package` 声明是源文件内的包名，两者不必相同。
+
+```sh
+mkdir -p cmd/app internal/greet
+printf 'module example.com/demo\n\ngo 1.22\n' > go.mod
+printf 'package greet\nfunc Hello() string { return "hello" }\n' > internal/greet/greet.go
+printf 'package main\nimport ("fmt"; "example.com/demo/internal/greet")\nfunc main() { fmt.Println(greet.Hello()) }\n' > cmd/app/main.go
+printf 'package greet\nimport "testing"\nfunc TestHello(t *testing.T) { if got := Hello(); got != "hello" { t.Fatal(got) } }\n' > internal/greet/greet_test.go
+go test ./...
+go run ./cmd/app
+```
+
+末条输出 `hello`；测试输出含包名及 `ok`，耗时与缓存标记可能不同。`go test ./...` 只匹配当前 module 内的包，不递归测试嵌套的独立 module；`go mod tidy` 可能访问网络、修改 go.mod/go.sum，不修复错误的业务逻辑。`internal` 限制基于其父目录对应的 import 路径树，并非运行时访问控制。
+
+> [!question]- 自测与答案
+> 1. 如何打破 A、B 包互相 import？**重新划分职责**，将共用抽象放在合适的下层包，或由消费方定义小接口，依赖方向保持单向。
+> 2. `cmd/app` 负责什么？**组装依赖并启动**；业务规则放可测试的业务包中。
 
 # 考察题目
 

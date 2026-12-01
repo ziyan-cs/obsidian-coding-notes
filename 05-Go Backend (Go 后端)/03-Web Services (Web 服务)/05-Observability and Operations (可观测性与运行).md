@@ -86,6 +86,17 @@ symptom -> scope -> recent change -> dependency/resource evidence
 > [!info]- 关联笔记
 > 日志、指标、追踪与 SLO 的共同语义见 [Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/05-Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪).md>)；本篇聚焦 Go 服务中的 context、middleware、runtime 指标与关闭流程。
 
+# 从告警到证据：一个超时案例
+
+假设创建 todo 的尾延迟上升：先在同一时间窗口查看请求量、错误率和按路由聚合的延迟分布，确认是单实例还是普遍现象；再用一次失败请求的 request ID 找日志与 trace，比较数据库 span 耗时和连接池等待。若 trace 显示等待长，它是进一步调查的线索，不单独证明数据库是根因；还要核对池上限、活跃连接及数据库自身证据。先按运行手册止损，再验证错误率和延迟恢复。
+
+直方图跨实例聚合要使用兼容的 bucket 边界和相同语义；先汇总 bucket 计数，再从分布估算分位数。平均各实例 P99 会掩盖流量权重和分布差异。日志中客户端传入的 ID 也需过滤长度与控制字符，避免注入；ID 应出现在日志或 trace，而非无界指标标签。
+
+## 自测：readiness 与 liveness 同时依赖数据库会怎样？
+
+> [!note]- 答案
+> 短暂数据库故障可能让所有实例被重启，增加恢复压力。readiness 是否依赖数据库应按降级能力与摘流风险设计；liveness 通常只检查重启能修复的进程故障。
+
 # 考察题目
 
 ## 1. 动手题
@@ -101,3 +112,5 @@ symptom -> scope -> recent change -> dependency/resource evidence
 
 > [!note]- 参考答案
 > 记录请求 ID、路由、状态、耗时与错误类别，结合延迟分位和依赖指标；避免高基数标签和敏感数据，保留排查路径。
+
+> 相关：[[05-Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪)]] · [[04-Testing and Observability (测试与可观测性)]]

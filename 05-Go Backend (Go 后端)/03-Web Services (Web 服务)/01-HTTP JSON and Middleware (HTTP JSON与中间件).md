@@ -47,6 +47,8 @@ func main() {
 }
 ```
 
+运行前在项目中设置 `go.mod` 的 `go 1.22` 或更高版本，并确认未启用 `GODEBUG=httpmuxgo121=1` 兼容模式；仅安装新版 Go 不保证方法路由启用。模块版本或兼容设置会改变 ServeMux 的行为。
+
 # 分层
 
 ```text
@@ -96,13 +98,14 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
         return fmt.Errorf("decode request: %w", err)
     }
     if err := dec.Decode(&struct{}{}); err != io.EOF {
-        return errors.New("request body must contain one JSON value")
+        if err == nil { return errors.New("request body must contain one JSON value") }
+        return fmt.Errorf("decode trailing data: %w", err)
     }
     return nil
 }
 ```
 
-语法校验后仍需业务校验，例如名称长度、枚举取值和跨字段约束。唯一键冲突通常映射为 `409 Conflict`；依赖超时更接近 `504 Gateway Timeout`；未知内部错误返回稳定错误码，不把 SQL 或堆栈暴露给客户端。
+语法校验后仍需业务校验，例如名称长度、枚举取值和跨字段约束。唯一键冲突通常映射为 `409 Conflict`；作为网关时上游依赖超时可映射为 `504 Gateway Timeout`；其他依赖超时按服务角色和契约选择状态；未知内部错误返回稳定错误码，不把 SQL 或堆栈暴露给客户端。
 
 # Middleware 的控制流
 
@@ -145,6 +148,21 @@ srv := &http.Server{
 
 **参考资料：** 下一步：[02-Routing Validation and Errors (路由校验与错误)](<./02-Routing Validation and Errors (路由校验与错误).md>)
 
+# 从请求到响应：一次 POST 的判断顺序
+
+先用 method/path 找到 handler，再限制输入大小、解码、校验和授权，最后调用 service 并映射结果。以创建 todo 为例：`{"title":"learn"}` 可以进入 service；`{"titel":"learn"}` 应在解码阶段拒绝，不能先写库再发现错误。未知字段策略属于 API 契约：严格拒绝有利于发现拼写错误，但增加字段时要考虑旧服务如何处理新客户端。
+
+响应一旦开始写出，状态码不能再改；因此先完成可能失败的校验与业务操作，再写 status/body。编码或网络写失败可能发生在头部发出后，此时只能记录或中断响应，不能保证再返回 JSON 错误。服务角色是网关时下游超时可映射 504；本服务自己的数据库超时则按契约选择 5xx，不必一律 504。
+
+中间件 `A(B(handler))` 的顺序是 A 入、B 入、handler、B 出、A 出；如果 B 拒绝请求而不调用 next，handler 不会执行。客户端提供的 request ID 是不可信数据，应限制长度和字符，或由服务生成；它不是身份凭证。
+
+## 自测：状态为何仍是 200？
+
+先 `w.Write([]byte("x"))`，再 `w.WriteHeader(400)`，客户端通常看到什么？
+
+> [!note]- 答案
+> 首次写 body 隐式提交 200；后续设置 400 太晚。应先判定并写入状态，再写 body。
+
 # 考察题目
 
 ## 1. 动手题
@@ -160,3 +178,5 @@ srv := &http.Server{
 
 > [!note]- 参考答案
 > 需限制请求体、拒绝非法或多余字段、校验业务约束，统一错误映射与超时；中间件处理身份、日志等横切逻辑但不代替业务授权。
+
+> 相关：[[06-HTTP Protocol (HTTP 协议)]] · [[04-HTTP Service Design (HTTP 服务设计)]]

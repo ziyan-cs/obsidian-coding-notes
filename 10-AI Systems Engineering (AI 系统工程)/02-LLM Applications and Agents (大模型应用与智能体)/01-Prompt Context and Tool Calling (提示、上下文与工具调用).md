@@ -52,6 +52,34 @@ model proposes call
 
 **调用协议演练**：对 `refund_order` 同时准备正常订单、跨租户订单、超过可退金额、审批过期和“执行成功但响应丢失”五种输入。固定真实用户身份，记录 request ID、模型与 prompt 版本、授权结果、幂等键和工具结果引用；逐条验证服务端拒绝越权、不会泄露 Secret，也不会重复退款。工具结果若再送回模型，应先去除敏感字段并限制长度。
 
+# 从请求到安全执行
+
+一次调用不是“模型直接操作数据库”：应用先提交任务与工具说明，模型返回自然语言或工具名和参数的**提议**；应用决定是否执行，将受限结果交回模型，再生成答复。请求和响应的具体字段取决于供应商和版本；例如 [OpenAI Function calling 文档](https://platform.openai.com/docs/guides/function-calling)描述的是该 API 的多步流程，核验于 2026-11-30，不能推断所有模型协议一致。
+
+上下文可理解为当前请求可见的材料，不等于模型永久记忆。角色标记、引用分隔符有助于表达意图，却不是访问控制；用户输入、网页内容与工具结果都可能与任务无关或恶意。应先由服务端确定身份和数据范围，再决定哪些材料可以进入上下文。过长时优先保留任务约束、必要证据及出处，并记录截断；不能保证换顺序或添加示例必然提高正确率，应测实际任务。
+
+下面是**本地确定性授权模型**，不是完整 JSON Schema 校验、真实订单服务或注入检测器。复制到 `tool_demo.py`，运行 `python3 tool_demo.py`；正常输出 `allowed 300`、`denied`、`invalid`。模型提议中的 tenant 字段不会作为身份依据。
+
+```python
+orders = {"A": ("t1", 300), "B": ("t2", 900)}
+def get_order(session_tenant, args):
+    if set(args) != {"order_id"} or not isinstance(args["order_id"], str):
+        return "invalid"
+    order = orders.get(args["order_id"])
+    if order is None or order[0] != session_tenant:
+        return "denied"  # 对不存在和无权限返回同一错误，减少枚举
+    return f"allowed {order[1]}"
+
+assert get_order("t1", {"order_id": "A"}) == "allowed 300"
+assert get_order("t1", {"order_id": "B"}) == "denied"
+assert get_order("t1", {"order_id": "B", "tenant": "t2"}) == "invalid"
+print(get_order("t1", {"order_id": "A"}))
+print(get_order("t1", {"order_id": "B"}))
+print(get_order("t1", {"order_id": "B", "tenant": "t2"}))
+```
+
+这个反例说明参数类型正确不等于对象授权通过；真实服务还须认证会话、实施资源级 ACL、超时及审计，日志本身也要脱敏。模型是否选择正确工具、是否遵循指令需用目标模型和数据评估，不能由此代码证明。
+
 # 考察题目
 
 ## 1. 动手题

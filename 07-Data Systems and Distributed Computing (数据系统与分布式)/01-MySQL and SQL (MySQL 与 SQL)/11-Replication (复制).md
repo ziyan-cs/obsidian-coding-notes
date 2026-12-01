@@ -35,7 +35,7 @@ Master                         Binlog         Slave                    Relay Log
 
 Notes:
   Async Replication (common default)
-  Semi-sync: wait for at least one slave ACK before returning to client
+  Semi-sync: normally wait for configured replica ACKs; timeout may fall back to async
   Slave may experience replication lag (seconds to minutes)
 ```
 
@@ -78,15 +78,16 @@ Master                             Slave
 ```
 主库提交事务 → 不等待从库确认 → 直接返回客户端
 
-优点：主库性能不受影响
+优点：提交不等待副本确认，但发送日志等仍消耗主库资源
 缺点：主库崩溃时，已提交的事务可能未同步到从库 → 数据丢失
 ```
 
 ## 半同步复制
 
 ```
-主库提交事务 → 等待至少一个副本确认收到所需复制日志 → 返回客户端
+源库写入 binlog → 等待配置数量的副本确认接收并写入复制日志 → 返回客户端；等待点可能在引擎提交前或后，且超时可能退化为异步
 
+旧版本示例（插件名/变量随版本变化，勿直接用于生产）：
 vim /usr/my.cnf:
   plugin-load = semisync_master.so;semisync_slave.so
   rpl_semi_sync_master_enabled = 1
@@ -112,12 +113,31 @@ User user = masterDb.query("SELECT * FROM user WHERE id = ?", id);
 // 写后读需要明确一致性策略：读主、等待副本追至目标位点，或回退主库。
 // 固定 sleep 不能证明副本已经追上。
 
-// 或：主库写后记录时间戳，从库读时比较延迟
+// 不能仅凭本地时间戳和延迟秒数证明特定事务已应用
+// 以下仅示意记录时间，不是可执行的一致性协议
 auto writeTs = std::chrono::steady_clock::now();
 // ... 从库读取检查 repl lag，未追上则回退主库
 ```
 
 > [!tip]- **工程要点**：异步复制、半同步与组复制是在延迟、可用性和数据丢失窗口间取舍，不存在单一“零丢失”按钮。写后读不要固定等待若干毫秒；要么读主，要么依据位点/GTID 等确认副本进度。管理命令和 `Master/Slave` 命名在新版本中已逐步演变为 `Source/Replica`，以当前版本为准。
+
+# 用位点解释写后读
+
+一次提交后，日志要先被副本接收并写入 relay log，再由 applier 应用；接收领先不代表查询已可见。会话持有本次提交的 GTID，选择某个副本并等待该 GTID 已应用，等待失败或超时则读主；若使用已有的 RR 快照，等待完成后也须开启能看到新提交的新读视图。切主时要防止旧主继续接受写入，并检查候选副本的已执行事务集合和持久化条件。
+
+半同步 ACK 表示满足配置的副本已接收并写入复制日志，不代表已应用；超时可能退化为异步，返回时机也取决于 wait point 配置。下面仅模拟接收和应用的先后，不是 MySQL 复制测试：
+
+```python
+source = {'x': 1}
+replica = {'x': 0}
+relay = []
+relay.append(('x', source['x']))  # received / ACK, not yet applied
+assert replica['x'] == 0
+key, value = relay.pop(0)
+replica[key] = value
+assert replica['x'] == 1
+print('ACK: stale; after apply: current')
+```
 
 # 考察题目
 

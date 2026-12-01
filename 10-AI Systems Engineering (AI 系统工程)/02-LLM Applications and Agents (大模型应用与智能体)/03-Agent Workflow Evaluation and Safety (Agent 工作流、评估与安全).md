@@ -46,6 +46,47 @@ plan -> validate -> act -> observe -> decide
 
 参考：[OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/) · [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/)。风险清单用于建立测试覆盖，不替代具体系统的威胁建模与权限验证。
 
+# 从状态到可恢复行为
+
+Agent 在这里指模型参与选择下一步的程序，不意味着模型拥有自主权限或每个步骤都要由模型决定。状态机将允许的转移写成程序规则：例如查询成功后才可进入审批，审批绑定对象、操作、参数及期限；过期或参数变化应重新审批。检查点是可持久恢复的状态快照，不自动保证外部动作只执行一次。
+
+以下是**单进程内存模拟**，无真实工单、网络、崩溃恢复或并发。运行 `python3 agent_demo.py`，输出 `succeeded 1`、`denied`。首次创建已生效但响应丢失；用同一键查询到结果，而不是再次提交。反例跨租户被拒绝。
+
+```python
+remote = {}
+orders = {"A": "t1", "B": "t2"}
+
+def create(key, order):
+    if key in remote:
+        assert remote[key] == order  # 真实服务要拒绝同键不同参数
+    else:
+        remote[key] = order
+    raise TimeoutError("response lost")
+
+def workflow(tenant, order, key):
+    if orders.get(order) != tenant:
+        return "denied"
+    state = "pending"  # 真实系统须在发送前持久化状态和幂等键
+    try:
+        create(key, order)
+    except TimeoutError:
+        state = "unknown"
+    if state == "unknown":
+        state = "succeeded" if remote.get(key) == order else "unknown"
+    return state
+
+assert workflow("t1", "A", "request-1") == "succeeded"
+assert len(remote) == 1
+assert workflow("t1", "B", "request-2") == "denied"
+assert len(remote) == 1
+print("succeeded", len(remote))
+print("denied")
+```
+
+本例刻意只演示已找到结果的分支：查不到不必然证明未执行，取决于目标服务的查询一致性、保留期和协议；无法确认就保持 unknown 或转人工。实际幂等要求服务端原子去重、绑定请求参数、明确定义保留期和并发行为；本地字典及 `assert` 都不是生产实现。
+
+评估时先固定任务集、模型/提示/工具版本和成功判据，划分开发集与独立测试集；分别统计任务完成率、未授权动作数、正确拒绝数、工具错误、延迟和成本，并按正常、注入、故障、租户分片。自动评分器要与人工标注对照，记录分歧；任务结果依赖模型采样，必要时多次运行并报告波动。上线先 shadow 或小流量 canary，明确安全护栏和回滚条件；线上反馈有选择偏差，不能当作无偏测试集。OWASP 的风险清单是威胁建模入口，不是系统安全证明（[Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/)，核验 2026-11-30）。
+
 # 考察题目
 
 ## 1. 动手题
@@ -61,3 +102,5 @@ plan -> validate -> act -> observe -> decide
 
 > [!note]- 参考答案
 > 在确定性服务端按用户、租户、任务和目标资源重新授权；schema 只验证结构，模型输出与工具结果都不能扩大权限。
+
+> 相关：[[05-Secure AI Agent Platform (安全 AI Agent 平台)]]

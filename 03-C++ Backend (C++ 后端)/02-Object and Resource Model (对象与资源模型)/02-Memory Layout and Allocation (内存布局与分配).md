@@ -120,7 +120,7 @@ sizeof(Bad);               // 12
 
 // 手动指定对齐（C++11）
 struct alignas(16) SIMD { float data[4]; };
-alignas(64) char cacheline_buf[64];  // 对齐到 cache line
+alignas(64) char cacheline_buf[64];  // 要求 64 字节对齐；不保证等于目标机器的缓存行大小
 ```
 
 ## 结构体大小计算规则
@@ -189,6 +189,32 @@ p->~T();  // 不可对 p 调用 delete；T 必须在此作用域中是完整类�
 
 **参考资料：** 下一步：[03-Object Lifetime and Copy Control (对象生命周期与拷贝控制)](<./03-Object Lifetime and Copy Control (对象生命周期与拷贝控制).md>)
 
+# 从存储到对象
+
+存储满足容量和对齐只是构造前提；构造成功后才有可使用对象。析构结束后，原存储仍在，但不能继续把它当作存活的对象访问。下例在栈缓冲区演示顺序，不依赖对象地址数值。
+
+```cpp
+#include <cstddef>
+#include <iostream>
+#include <new>
+struct Item { int n; ~Item() { std::cout << "destroy\n"; } };
+int main() {
+    alignas(Item) std::byte storage[sizeof(Item)];
+    Item* p = new (storage) Item{7};
+    std::cout << p->n << '\n';
+    p->~Item();
+}
+```
+
+输出 `7`、`destroy`。不能对 `p` 使用 `delete`：缓冲区不是由匹配的 new 表达式分配的。若构造抛异常，则不能析构未构造成功的对象。
+
+## 验证与追问
+
+析构之后 storage 能否继续存在？还能否读取 `p->n`？
+
+> [!note]- 参考答案
+> 存储持续至所在作用域结束；对象已经结束生命周期，不能按原对象读取。
+
 # 考察题目
 
 ## 1. 动手题
@@ -204,3 +230,28 @@ p->~T();  // 不可对 p 调用 delete；T 必须在此作用域中是完整类�
 
 > [!note]- 参考答案
 > 不是。存储可已分配但对象尚未构造，或对象析构后存储仍在；对齐、栈/堆位置和分配器不决定所有权，需分别跟踪构造、析构与释放。
+
+## 3. 预测题
+
+```cpp
+struct Bad  { char a; double b; char c; };
+struct Good { double b; char a; char c; };
+```
+
+在常见 x86-64 ABI 下先写下 `sizeof` 与 `alignof`，再运行验证：
+
+1. 两者 `sizeof` 各是多少？差出来的字节由谁插入？
+2. 为什么 `sizeof` 必须是 `alignof` 的整数倍？
+
+> [!note]- 判分锚
+> `Bad` 是 24、`Good` 是 16，`alignof` 都是 8；差额来自成员之间的 padding 与尾部补齐。第二问要答“数组元素连续放置时每个元素都要对齐”，只背“会补齐”记 L2。
+
+## 4. 迁移题
+
+把这套布局知识搬到跨边界场景：
+
+1. 把 `struct Bad` 直接 `memcpy` 到共享内存或网络缓冲，接收方按 `char[10]` 解析会出什么问题？
+2. 声明 `alignas(64) char buf[64]` 是为了解决什么，不解决什么？
+
+> [!note]- 判分锚
+> 第 1 问要说出 padding 垃圾字节与端序/版本约定缺失；第 2 问要区分“提供 64 字节对齐，可能有利于特定 SIMD 或伪共享优化”与“不保证缓存行大小、不单独保证避免伪共享，也不解决并发正确性”。只答“对齐更快”记 L2。

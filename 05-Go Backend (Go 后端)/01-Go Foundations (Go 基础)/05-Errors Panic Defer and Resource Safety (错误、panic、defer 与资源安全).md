@@ -111,6 +111,34 @@ func getStatus(ctx context.Context, client *http.Client, url string) (int, error
 > 2. 为什么不能用 `context` 传数据库连接或业务参数？
 > 3. 什么时候应该包装 error，什么时候原样返回？
 
+# 动手：错误链和 defer 的求值
+
+保存并运行完整程序。传给 defer 的实参在注册时求值，而闭包访问的变量在执行时读取；返回时按后进先出执行。
+
+```go
+package main
+import ("errors"; "fmt")
+var missing = errors.New("missing")
+func work() error {
+    n := 1
+    defer fmt.Println("argument", n)
+    defer func() { fmt.Println("closure", n) }()
+    n = 2
+    return fmt.Errorf("load: %w", missing)
+}
+func main() {
+    err := work()
+    fmt.Println(errors.Is(err, missing))
+}
+```
+
+输出依次是 `closure 2`、`argument 1`、`true`。`errors.Is` 沿包装链判断，不应依赖错误文字。对只读文件，关闭错误通常不影响已读数据；写文件时关闭可能报告延迟写入错误，不能简单忽略。多项错误需要保留时可用 `errors.Join`（Go 1.20+），不要覆盖原始业务错误。
+
+> [!question]- 自测与答案
+> 1. `defer f.Close()` 放在 `os.Open` 检错之前安全吗？**不安全**：打开失败时可能是 nil，且没有资源需要关闭。
+> 2. 父 goroutine 的 recover 能捕获子 goroutine 的 panic 吗？**不能**；必须在发生 panic 的 goroutine 自身的延迟函数中恢复。
+> 3. deadline 到期后所有普通阻塞调用都会自动停止吗？**不会**；被调用操作须支持 context 或主动检查取消。
+
 # 考察题目
 
 ## 1. 动手题
@@ -126,3 +154,5 @@ func getStatus(ctx context.Context, client *http.Client, url string) (int, error
 
 > [!note]- 参考答案
 > 在掌握上下文的边界包装错误并保留原链；defer 在函数返回前后进先出执行，参数在声明时求值。panic 仅留给确实不可恢复的程序错误或明确边界。
+
+> 相关：[[03-Memory Safety and Dynamic Analysis (内存安全与动态分析)]]

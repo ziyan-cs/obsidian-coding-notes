@@ -58,6 +58,32 @@ std::optional<std::string> read_frame(std::span<const std::byte> input) {
 
 **参考资料：** [OWASP Top 10:2025](https://top10.owasp.org/2025/)
 
+## 可运行的长度前缀模型
+
+下面仅演示完整缓冲区上的字节边界：四字节无符号大端长度，最多 8 字节，返回复制的 payload；本例不校验 UTF-8、认证或多帧，尾随数据视为错误。它不是 TCP 流读取器：真实流需循环累积，区分暂时不足与 EOF，并另设超时和总预算。
+
+```python
+def frame(data):
+    if len(data) < 4:
+        return None
+    n = int.from_bytes(data[:4], "big")
+    if n > 8 or n != len(data) - 4:
+        return None
+    return bytes(data[4:])
+
+assert frame(b"\x00\x00\x00\x00") == b""
+assert frame(b"\x00\x00\x00\x03abc") == b"abc"
+assert frame(b"\x00\x00\x00") is None
+assert frame(b"\x00\x00\x00\x03ab") is None
+assert frame(b"\xff\xff\xff\xff") is None
+assert frame(b"\x00\x00\x00\x01ab") is None
+print("帧边界正例和反例通过")
+```
+
+上面的 Python 不会模拟 C++ 的固定宽度整数溢出或悬空引用；C++ 检查剩余长度时先确认头部存在，再比较 `length <= size - header_size`，避免先计算 `header_size + length` 溢出。`span` 的范围表达不自动检查所有访问，也不延长底层存活时间。
+
+命令参数数组只避免 shell 解释，并不能防止目标程序把用户输入解释为选项或危险文件名；按程序语义验证、必要时使用该程序支持的 `--`。路径先规范化再检查也可能遇到符号链接和检查/使用竞态；高风险场景使用受限目录句柄和平台支持的安全打开机制，而非仅依赖字符串前缀。
+
 # 考察题目
 
 ## 1. 动手题
@@ -65,7 +91,7 @@ std::optional<std::string> read_frame(std::span<const std::byte> input) {
 对一个带用户输入的 SQL/命令调用写注入测试，再改参数化调用；C++ 版本补长度边界测试。
 
 > [!note]- 验收要点
-> 恶意输入被当数据而非指令；越界/溢出路径明确拒绝，保留回归用例。
+> SQL 参数被当作值而非 SQL 结构；命令参数还须检查目标程序的选项和语义。越界/溢出路径明确拒绝，保留回归用例。
 
 ## 2. 机制追问
 

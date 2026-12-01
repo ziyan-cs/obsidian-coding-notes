@@ -140,6 +140,43 @@ int main() {
 
 **参考资料：** [02-Arrays Strings and IO (数组字符串与输入输出)](<./02-Arrays Strings and IO (数组字符串与输入输出).md>) · 规范依据：[基础类型](https://eel.is/c++draft/basic.fundamental)、[列表初始化](https://eel.is/c++draft/dcl.init.list)
 
+# 从约束推导安全加法
+
+当输入可能来自请求而不可信时，先做 `a + b` 再判断溢出已经太晚：有符号溢出本身是未定义行为。先根据 `b` 的符号比较边界，只有证明和可表示时才执行加法。`hi - b` 仅在 `b > 0` 时计算，`lo - b` 仅在 `b < 0` 时计算；短路求值使这两个检查本身也不溢出。
+
+下面是完整 C++17 程序，输出依次为 `2`、`overflow`、`overflow`。`optional` 的空值是接口约定，不是异常，也不能在空值时解引用。
+
+```cpp
+#include <iostream>
+#include <limits>
+#include <optional>
+
+std::optional<int> checked_add(int a, int b) {
+    const int hi = std::numeric_limits<int>::max();
+    const int lo = std::numeric_limits<int>::min();
+    if ((b > 0 && a > hi - b) || (b < 0 && a < lo - b))
+        return std::nullopt;
+    return a + b;
+}
+int main() {
+    for (auto result : {checked_add(3, -1),
+                        checked_add(std::numeric_limits<int>::max(), 1),
+                        checked_add(std::numeric_limits<int>::min(), -1)}) {
+        if (result) std::cout << *result << '\n';
+        else std::cout << "overflow\n";
+    }
+}
+```
+
+编译运行：`g++ -std=c++17 -Wall -Wextra -Wconversion checked.cpp -o checked && ./checked`。把 `checked_add(0, 0)` 加入测试应得到 `0`；不同实现的 `int` 范围可以不同，所以使用 `numeric_limits` 而不是假定 32 位。
+
+## 边界练习：先判断再执行
+
+若 `a = INT_MAX`，分别传入 `b = 0` 和 `b = 1`，会返回什么？检查表达式自身为什么安全？
+
+> [!note]- 参考答案
+> `b = 0` 返回 `INT_MAX`；`b = 1` 返回空值。正分支只计算 `hi - b`，负分支只计算 `lo - b`，各自都在可表示范围内；短路避免计算另一分支。
+
 # 考察题目
 
 ## 1. 动手题

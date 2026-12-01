@@ -40,6 +40,7 @@ tags: [topic/caching, topic/consistency, topic/databases]
 
 ```cpp
 // Cache-Aside 读（C++ + hiredis）
+// 接口伪代码，未处理错误、reply 生命周期和事务；不可直接用于生产。
 string getUser(int userId) {
     redisReply* reply = (redisReply*)redisCommand(c,
         "GET user:%d", userId);
@@ -71,7 +72,7 @@ void updateUser(int userId, const string& data) {
   (写 2 先完成，写 1 后完成 → 缓存为 A，数据库为 B → 不一致！)
 
 删除缓存：
-  读取时如果缓存不存在 → 重建缓存 → 保证最终一致性
+  读取时如果缓存不存在 → 重建缓存；并发回填或失效失败仍可能留下旧值，必须另设收敛机制
 ```
 
 ## 其他模式
@@ -86,7 +87,7 @@ void updateUser(int userId, const string& data) {
 **Write-Through（穿透写）：**
 ```
 先写缓存，缓存同步写数据库（同步）。
-优点：数据强一致
+优点：写路径同步传播；不自动保证跨系统强一致，仍需定义失败与并发语义
 缺点：写入延迟增加（两次写入）
 ```
 
@@ -142,6 +143,7 @@ void updateUser(int userId, const string& data) {
    - 缓存过期时，只有一个线程去查数据库
    - 其他线程等待
 
+   // 以下是简化反例：无 owner token、无安全释放、递归无上限；不可使用。
    public String get(key) {
        String value = redis.get(key);
        if (value == null) {
@@ -217,6 +219,24 @@ C 端对一致性要求高的场景：
 > 缓存是读路径加速与削峰层，不是数据库一致性的替代物。Cache-Aside 读时缓存未命中回源并回填，写时以权威数据库为准并失效缓存；并发、删除失败和复制延迟仍会产生不一致窗口。先定义哪些读可接受旧值，再选 TTL、显式失效、重试、限流与回退策略。
 >
 
+# 两种交错：删除不是原子提交
+
+旧值回填反例：R 缓存未命中，从数据库读到 v1；W 提交 v2，删除缓存；R 此后才把 v1 写入缓存。此时删除成功仍留下旧值。另一个窗口是 W 提交后删除失败；事务提交和 Redis 删除跨系统，不能当作一个原子操作。可靠失效可用数据库事务内 outbox 加异步投递、幂等重试与监控对账；消费者延迟和故障恢复仍影响收敛时间，单有 TTL 不构成无条件的严格上界。回填需要完整的版本比较或协调协议，且版本检查与缓存写必须原子化；仅给值附版本但不校验不能防旧值覆盖。删除缓存会移除其中版本，因而不能只比较缓存当前值：必须维护不会被普通删除抹去的版本水位或 tombstone，并与失效和回填原子协调，或采用其他经过验证的协议。
+
+下面只模拟第一种交错，不运行 MySQL 或 Redis：
+
+```python
+db, cache = {'v': 1}, {}
+read_value = db['v']        # R: miss, read old value
+db['v'] = 2                 # W: commit
+cache.pop('k', None)        # W: successful invalidation
+cache['k'] = read_value     # R: late refill
+assert db['v'] == 2 and cache['k'] == 1
+print('database=2, cache=1 after successful invalidation')
+```
+
+布隆过滤器只有在构建完整、更新及时、与查询一致时，才能把“不存在”用于拒绝；新建数据尚未进入过滤器会造成业务上的假拒绝。空值缓存也要在创建时失效，否则新记录短期不可见。防击穿的锁要用带过期时间的原子获取、唯一 owner token 和原子比较删除；锁过期后旧持有者不能删除新锁，回填还需另行防止旧 owner 覆盖新值。等待要有 deadline、退避及降级，不能无限递归。
+
 # 考察题目
 
 ## 1. 动手题
@@ -231,4 +251,6 @@ C 端对一致性要求高的场景：
 Cache-Aside 更新数据库后删除缓存，为什么仍可能读到旧值？
 
 > [!note]- 参考答案
-> 并发读可能在删除前回填旧值，删除失败也会留下旧项；需定义可接受的一致性窗口、TTL 与补偿策略，不能把缓存当强一致数据源。
+> 并发读可能在删除后才回填旧值，删除失败也会留下旧项；需定义可接受的一致性窗口、TTL 与补偿策略，不能把缓存当强一致数据源。
+
+> 相关：[[02-Redis Cache Patterns (Redis 缓存模式)]]

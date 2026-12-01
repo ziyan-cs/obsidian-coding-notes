@@ -1,54 +1,81 @@
-# 后端工程学习笔记
+<div align="center">
 
-以 C++ 的对象与资源模型、Python 工程实践和 Go 服务开发为主线，逐步连接系统、网络、数据、可靠性与项目交付。笔记以中文解释概念，保留必要的英文术语；每篇知识点末尾有动手题、机制追问和折叠参考。
+# Obsidian Coding
 
-这是学习笔记库，不是可直接部署的服务项目。涉及版本行为、性能数字或安全结论时，请核对笔记注明的环境、验证方式和原始资料。
+A backend engineering knowledge base: from computer science foundations to systems, services, and AI.
 
-## 开始阅读
+Computer Science · Backend Engineering · AI Systems
 
-| 需求 | 入口 |
-| --- | --- |
-| 按任务继续学习 | [学习周期](<./00-Hub (学习入口)/09-Study Cycle (学习周期).md>) |
-| 浏览知识结构 | [知识库地图](<./00-Hub (学习入口)/00-Vault Map (知识库地图).md>) |
-| 跨主题查阅 | [主题知识图谱](<./00-Hub (学习入口)/08-Topic Network (主题知识图谱).md>) |
-| 了解能力方向 | [后端学习路线](<./00-Hub (学习入口)/01-Backend Learning Roadmap (后端学习路线).md>) |
-| 安排复习 | [间隔复习系统](<./00-Hub (学习入口)/02-Spaced Review System (间隔复习系统).md>) |
-| 查看写作约定 | [笔记规范](<./00-Hub (学习入口)/03-Note Standard (笔记规范).md>) |
+[Getting Started](#getting-started) · [Knowledge Domains](#knowledge-domains) · [Learning Roadmap](#learning-roadmap)
 
-**在 GitHub 阅读**：从上表进入笔记；库内链接使用相对路径，可在仓库页面继续导航。笔记中的 Obsidian 提示框在 GitHub 上可能显示为普通引用块，正文和代码仍可阅读。
+</div>
 
-**在 Obsidian 使用**：克隆或下载仓库，将目录作为 Obsidian 库打开。
+---
 
-```bash
-git clone https://github.com/ziyan-cs/obsidian-coding-notes.git
-```
+The notes are primarily written in Chinese, with English technical terminology. This is a learning knowledge base, not a deployable service.
 
-笔记、属性和题目无需第三方插件；仓库内的外观配置可按个人偏好调整。Obsidian 标签面板中的 `topic/*` 可跨模块查看同一主题，`language/*` 可按语言筛选。学习记录保存在笔记的 YAML 属性中，不会由脚本自动改写。
+## Overview
 
-## 内容导航
+Explore the [vault map](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/00-Vault%20Map%20%28%E7%9F%A5%E8%AF%86%E5%BA%93%E5%9C%B0%E5%9B%BE%29.md) for the structure, the [topic network](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/08-Topic%20Network%20%28%E4%B8%BB%E9%A2%98%E7%9F%A5%E8%AF%86%E5%9B%BE%E8%B0%B1%29.md) for cross-domain connections, or the [study cycle](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/09-Study%20Cycle%20%28%E5%AD%A6%E4%B9%A0%E5%91%A8%E6%9C%9F%29.md) for a task-oriented entry point. Notes combine explanations with hands-on exercises, mechanism questions, and folded references.
 
-| 编号 | 模块入口 |
-| --- | --- |
-| 01 | [基础能力](<./01-Foundations (基础能力)/00-Foundations Standard (基础能力标准与自测).md>) |
-| 02 | [工程基础](<./02-Engineering Fundamentals (工程基础)/00-Engineering Fundamentals Standard (工程基础标准与自测).md>) |
-| 03 | [C++ 后端](<./03-C++ Backend (C++ 后端)/00-C++ Backend Standard (C++ 后端标准与自测).md>) |
-| 04 | [Python 工程](<./04-Python Engineering (Python 工程)/00-Python Engineering Standard (Python 工程标准与自测).md>) |
-| 05 | [Go 后端](<./05-Go Backend (Go 后端)/00-Go Backend Standard (Go 后端标准与自测).md>) |
-| 06 | [系统与网络](<./06-Systems and Networking (系统与网络)/00-Systems and Networking Standard (系统与网络标准与自测).md>) |
-| 07 | [数据系统与分布式](<./07-Data Systems and Distributed Computing (数据系统与分布式)/00-Data Systems and Distributed Computing Standard (数据系统与分布式标准与自测).md>) |
-| 08 | [云原生与可靠性](<./08-Cloud Native and Reliability (云原生与可靠性)/00-Cloud Native and Reliability Standard (云原生与可靠性标准与自测).md>) |
-| 09 | [安全工程](<./09-Security Engineering (安全工程)/00-Security Engineering Standard (安全工程标准与自测).md>) |
-| 10 | [AI 系统工程](<./10-AI Systems Engineering (AI 系统工程)/00-AI Systems Engineering Standard (AI 系统工程标准与自测).md>) |
-| 11 | [项目实践](<./11-Projects (项目实践)/00-Project Standard (项目标准与自测).md>) |
-| 12 | [求职与成长](<./12-Career (求职与成长)/00-Career Standard (求职能力标准与自测).md>) |
+## Design Philosophy
 
-学习周期串联基础程序、C++ 资源与构建、HTTP 服务、Go 数据服务和项目实践；算法穿插练习，分布式、云原生、安全与 AI 等专题按实际项目或目标岗位深化。模块的 `00-... Standard` 页给出掌握范围和综合自测。
+- **Connect concepts to practice.** Move between language fundamentals, system behavior, and engineering decisions.
+- **Learn across boundaries.** Follow a topic through related modules instead of treating each language or tool in isolation.
+- **Make learning testable.** Use exercises and the module standard pages to check understanding; the presence of notes is not evidence of mastery.
+- **Keep claims contextual.** Check the stated environment, verification method, and original sources for version-dependent behavior, performance, and security conclusions.
 
-## 复习检索
+## Knowledge Domains
 
-在仓库根目录运行 [Shell 脚本](./List-ReviewDue.sh) 或 [PowerShell 脚本](./List-ReviewDue.ps1)。默认列出**逾期、今天和明天**的笔记；`-All` / `--all` 列出所有已填写 `review_due` 的笔记。输出包含日期、阶段和相对路径。脚本只读取文件，不修改学习进度。
+Each entry leads to a module standard with its scope and integrated self-assessment.
 
-**Linux / macOS（Bash）**
+**[Foundations](01-Foundations%20%28%E5%9F%BA%E7%A1%80%E8%83%BD%E5%8A%9B%29/00-Foundations%20Standard%20%28%E5%9F%BA%E7%A1%80%E8%83%BD%E5%8A%9B%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)**
+
+Computer science, algorithms, mathematics, Git, build systems, testing, and diagnostics.
+
+[Foundations](01-Foundations%20%28%E5%9F%BA%E7%A1%80%E8%83%BD%E5%8A%9B%29/00-Foundations%20Standard%20%28%E5%9F%BA%E7%A1%80%E8%83%BD%E5%8A%9B%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [Engineering Fundamentals](02-Engineering%20Fundamentals%20%28%E5%B7%A5%E7%A8%8B%E5%9F%BA%E7%A1%80%29/00-Engineering%20Fundamentals%20Standard%20%28%E5%B7%A5%E7%A8%8B%E5%9F%BA%E7%A1%80%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)
+
+**[Programming](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/01-Backend%20Learning%20Roadmap%20%28%E5%90%8E%E7%AB%AF%E5%AD%A6%E4%B9%A0%E8%B7%AF%E7%BA%BF%29.md)**
+
+C++ resource and concurrency models, Python engineering, and Go backend services.
+
+[C++ Backend](03-C++%20Backend%20%28C++%20%E5%90%8E%E7%AB%AF%29/00-C++%20Backend%20Standard%20%28C++%20%E5%90%8E%E7%AB%AF%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [Python Engineering](04-Python%20Engineering%20%28Python%20%E5%B7%A5%E7%A8%8B%29/00-Python%20Engineering%20Standard%20%28Python%20%E5%B7%A5%E7%A8%8B%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [Go Backend](05-Go%20Backend%20%28Go%20%E5%90%8E%E7%AB%AF%29/00-Go%20Backend%20Standard%20%28Go%20%E5%90%8E%E7%AB%AF%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)
+
+**[Systems](06-Systems%20and%20Networking%20%28%E7%B3%BB%E7%BB%9F%E4%B8%8E%E7%BD%91%E7%BB%9C%29/00-Systems%20and%20Networking%20Standard%20%28%E7%B3%BB%E7%BB%9F%E4%B8%8E%E7%BD%91%E7%BB%9C%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)**
+
+Linux runtime, network protocols, databases, caching, messaging, and distributed systems.
+
+[Systems and Networking](06-Systems%20and%20Networking%20%28%E7%B3%BB%E7%BB%9F%E4%B8%8E%E7%BD%91%E7%BB%9C%29/00-Systems%20and%20Networking%20Standard%20%28%E7%B3%BB%E7%BB%9F%E4%B8%8E%E7%BD%91%E7%BB%9C%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [Data Systems and Distributed Computing](07-Data%20Systems%20and%20Distributed%20Computing%20%28%E6%95%B0%E6%8D%AE%E7%B3%BB%E7%BB%9F%E4%B8%8E%E5%88%86%E5%B8%83%E5%BC%8F%29/00-Data%20Systems%20and%20Distributed%20Computing%20Standard%20%28%E6%95%B0%E6%8D%AE%E7%B3%BB%E7%BB%9F%E4%B8%8E%E5%88%86%E5%B8%83%E5%BC%8F%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)
+
+**[Infrastructure](08-Cloud%20Native%20and%20Reliability%20%28%E4%BA%91%E5%8E%9F%E7%94%9F%E4%B8%8E%E5%8F%AF%E9%9D%A0%E6%80%A7%29/00-Cloud%20Native%20and%20Reliability%20Standard%20%28%E4%BA%91%E5%8E%9F%E7%94%9F%E4%B8%8E%E5%8F%AF%E9%9D%A0%E6%80%A7%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)**
+
+Containers, Kubernetes, reliability, security engineering, and AI applications and infrastructure.
+
+[Cloud Native and Reliability](08-Cloud%20Native%20and%20Reliability%20%28%E4%BA%91%E5%8E%9F%E7%94%9F%E4%B8%8E%E5%8F%AF%E9%9D%A0%E6%80%A7%29/00-Cloud%20Native%20and%20Reliability%20Standard%20%28%E4%BA%91%E5%8E%9F%E7%94%9F%E4%B8%8E%E5%8F%AF%E9%9D%A0%E6%80%A7%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [Security Engineering](09-Security%20Engineering%20%28%E5%AE%89%E5%85%A8%E5%B7%A5%E7%A8%8B%29/00-Security%20Engineering%20Standard%20%28%E5%AE%89%E5%85%A8%E5%B7%A5%E7%A8%8B%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [AI Systems Engineering](10-AI%20Systems%20Engineering%20%28AI%20%E7%B3%BB%E7%BB%9F%E5%B7%A5%E7%A8%8B%29/00-AI%20Systems%20Engineering%20Standard%20%28AI%20%E7%B3%BB%E7%BB%9F%E5%B7%A5%E7%A8%8B%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)
+
+**[Practice](11-Projects%20%28%E9%A1%B9%E7%9B%AE%E5%AE%9E%E8%B7%B5%29/00-Project%20Standard%20%28%E9%A1%B9%E7%9B%AE%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)**
+
+Backend project design, engineering decisions, system design, and evidence-based technical communication.
+
+[Projects](11-Projects%20%28%E9%A1%B9%E7%9B%AE%E5%AE%9E%E8%B7%B5%29/00-Project%20Standard%20%28%E9%A1%B9%E7%9B%AE%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) · [Career](12-Career%20%28%E6%B1%82%E8%81%8C%E4%B8%8E%E6%88%90%E9%95%BF%29/00-Career%20Standard%20%28%E6%B1%82%E8%81%8C%E8%83%BD%E5%8A%9B%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md)
+
+## Getting Started
+
+1. Start with the [vault map](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/00-Vault%20Map%20%28%E7%9F%A5%E8%AF%86%E5%BA%93%E5%9C%B0%E5%9B%BE%29.md) to find a subject, or use the [study cycle](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/09-Study%20Cycle%20%28%E5%AD%A6%E4%B9%A0%E5%91%A8%E6%9C%9F%29.md) to choose a task.
+2. Open a domain standard above, then follow its links to individual notes and exercises.
+3. Use the [topic network](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/08-Topic%20Network%20%28%E4%B8%BB%E9%A2%98%E7%9F%A5%E8%AF%86%E5%9B%BE%E8%B0%B1%29.md) when a question crosses modules.
+
+GitHub renders the notes as Markdown; Obsidian callouts may appear as ordinary blockquotes. Essential navigation in this README uses relative Markdown links.
+
+## Learning Roadmap
+
+The [backend learning roadmap](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/01-Backend%20Learning%20Roadmap%20%28%E5%90%8E%E7%AB%AF%E5%AD%A6%E4%B9%A0%E8%B7%AF%E7%BA%BF%29.md) outlines the capability directions. The study cycle connects foundational programs, C++ resources and builds, HTTP services, Go data services, and project work. Practice algorithms alongside these; deepen distributed systems, cloud native, security, or AI according to your project or role goals.
+
+## Study & Review
+
+Use the [spaced review system](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/02-Spaced%20Review%20System%20%28%E9%97%B4%E9%9A%94%E5%A4%8D%E4%B9%A0%E7%B3%BB%E7%BB%9F%29.md) to plan and update reviews. After first understanding a note, its suggested starting point is to set `study_stage` to `D1` and `review_due` to the next day in `YYYY-MM-DD` format; see the system for subsequent updates.
+
+From the repository root, the read-only [Bash script](List-ReviewDue.sh) and [PowerShell script](List-ReviewDue.ps1) list notes due before, on, or one day after today. Use `--all` or `-All` to include every note with a `review_due` value. Output includes date, stage, and relative path; the scripts do not change learning progress.
 
 ```bash
 bash ./List-ReviewDue.sh
@@ -56,18 +83,32 @@ bash ./List-ReviewDue.sh --all
 bash ./List-ReviewDue.sh --root /path/to/vault
 ```
 
-**Windows（PowerShell）**
-
 ```powershell
 .\List-ReviewDue.ps1
 .\List-ReviewDue.ps1 -All
 .\List-ReviewDue.ps1 -Root 'D:\Notes\Obsidian-Coding'
 ```
 
-PowerShell 7 在 Linux / macOS 上也可运行：`pwsh -File ./List-ReviewDue.ps1 -All`。Shell 脚本使用系统自带的 GNU 或 BSD `date`；Bash 3.2 及以上适用。若所有 `review_due` 仍为空，检索结果为空是预期行为。
+The shell script supports Bash 3.2 or later and GNU or BSD `date`. PowerShell 7 can also run on Linux or macOS with `pwsh -File ./List-ReviewDue.ps1 -All`. An empty result is expected when no `review_due` values are filled in.
 
-第一次学懂一篇笔记后，把 `study_stage` 改为 `D1`，并将 `review_due` 填为次日日期（`YYYY-MM-DD`）。复习阶段和日期的更新规则见[间隔复习系统](<./00-Hub (学习入口)/02-Spaced Review System (间隔复习系统).md>)。
+## Engineering Practice
 
-## 维护与来源
+The [Projects module](11-Projects%20%28%E9%A1%B9%E7%9B%AE%E5%AE%9E%E8%B7%B5%29/00-Project%20Standard%20%28%E9%A1%B9%E7%9B%AE%E6%A0%87%E5%87%86%E4%B8%8E%E8%87%AA%E6%B5%8B%29.md) connects learning to implementation and delivery. Work through the exercises and self-assessments in the relevant notes, and consult the [note standard](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/03-Note%20Standard%20%28%E7%AC%94%E8%AE%B0%E8%A7%84%E8%8C%83%29.md) for writing conventions. Diagrams, code, and exercises are maintained alongside their notes.
 
-笔记的事实依据、时效和改动原则见[来源与时效规则](<./00-Hub (学习入口)/06-Sources & Freshness Policy (来源与时效规则).md>)；发现内容或链接问题，可按[审计与迁移队列](<./00-Hub (学习入口)/07-Vault Audit & Migration Queue (审计与迁移队列).md>)记录。图表、代码与练习随对应笔记维护。
+## Obsidian Setup
+
+Clone or download the repository, then open its directory as an Obsidian vault:
+
+```bash
+git clone https://github.com/ziyan-cs/obsidian-coding-notes.git
+```
+
+Notes, properties, and questions do not require third-party plugins. Adjust the included appearance settings to preference. In the Obsidian tags pane, `topic/*` groups related topics across modules and `language/*` filters by language. Learning records are stored in note YAML properties; the review scripts do not update them automatically.
+
+## Sources & Maintenance
+
+See the [sources and freshness policy](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/06-Sources%20&%20Freshness%20Policy%20%28%E6%9D%A5%E6%BA%90%E4%B8%8E%E6%97%B6%E6%95%88%E8%A7%84%E5%88%99%29.md) for evidence, freshness, and change principles. Record content or link issues using the [audit and migration queue](00-Hub%20%28%E5%AD%A6%E4%B9%A0%E5%85%A5%E5%8F%A3%29/07-Vault%20Audit%20&%20Migration%20Queue%20%28%E5%AE%A1%E8%AE%A1%E4%B8%8E%E8%BF%81%E7%A7%BB%E9%98%9F%E5%88%97%29.md).
+
+## Release Information
+
+The teaching vault's accepted release is `Obsidian-Coding-20261201-final-01`. This release identifies the notes, not a claim of individual learning outcomes. The existing repository license is [MIT](LICENSE).

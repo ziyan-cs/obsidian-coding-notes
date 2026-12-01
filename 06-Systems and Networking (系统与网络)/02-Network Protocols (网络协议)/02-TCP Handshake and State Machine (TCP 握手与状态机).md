@@ -34,7 +34,7 @@ TCP 连接建立需要双方交换并确认各自的初始序列号（Initial Se
 
 # 四次挥手（断开连接）
 
-TCP 是**全双工**的，双方各自独立关闭自己的发送方向，所以需要四次。
+TCP 是**全双工**的，双方各自独立关闭自己的发送方向，因此常见四次；ACK 和 FIN 可以合并。
 
 ```text
 Active Closer             Passive Closer
@@ -64,7 +64,7 @@ Active Closer             Passive Closer
 |场景|发生什么|
 |---|---|
 |第三次握手丢失|服务端超时重传 SYN+ACK，客户端再次 ACK|
-|服务端没有 LISTEN|服务端回 RST，连接被重置|
+|服务端没有 LISTEN|通常返回 RST；防火墙等也可能丢弃或主动拒绝|
 |同时打开|双方同时发 SYN，各自进入 SYN_SENT → SYN_RCVD，最终 ESTABLISHED|
 |同时关闭|双方同时发 FIN，各自进入 CLOSING 状态，最终都进入 TIME_WAIT|
 
@@ -107,7 +107,7 @@ LAST_ACK ──receive ACK─────────────→ CLOSED
 TIME_WAIT ──2MSL timeout───────────→ CLOSED
 
 Notes on TIME_WAIT:
-  - Wait 2MSL to ensure the last ACK arrives
+  - Wait 2MSL to allow retransmitted FIN to be acknowledged
   - Prevent old connection packets from interfering with new connections
 ```
 
@@ -201,6 +201,30 @@ cat /proc/sys/net/ipv4/ip_local_port_range
 - [RFC 9293 — Transmission Control Protocol](https://www.rfc-editor.org/rfc/rfc9293.html)：三次握手、状态机、关闭流程与 2MSL 要求。
 - [Linux IP sysctl documentation](https://docs.kernel.org/networking/ip-sysctl.html)：`tcp_fin_timeout`、`tcp_tw_reuse` 等参数的当前语义；实践前仍需核对目标内核版本。
 
+# 本机实验：半关闭与 EOF
+
+Python 3，使用回环 TCP；主动关闭客户端发送方向后，服务端读到 EOF，仍可反向发响应。输出依次为 `b'request'`、`b''`、`b'reply'`。它验证应用可见语义，不等同于抓包证明每一次状态转换。
+
+```python
+import socket
+def recv_exact(sock, n):
+    data = bytearray()
+    while len(data) < n:
+        part = sock.recv(n - len(data))
+        if not part: raise EOFError('truncated message')
+        data.extend(part)
+    return bytes(data)
+s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1)
+c = socket.create_connection(s.getsockname(), timeout=1)
+p, _ = s.accept(); p.settimeout(1); c.settimeout(1)
+c.sendall(b'request'); c.shutdown(socket.SHUT_WR)
+print(recv_exact(p, 7)); print(p.recv(1))
+p.sendall(b'reply'); print(recv_exact(c, 5))
+p.close(); c.close(); s.close()
+```
+
+仅在请求正数长度且已读完前面数据后，返回空字节的 `recv` 才是对端发送方向关闭的可见证据；没有收到数据且仍连接时阻塞或超时不是 EOF。握手、FIN 和 RST 的实际报文仍需在允许抓包的环境用 `tcpdump` 或 Wireshark 验证。
+
 # 考察题目
 
 ## 1. 动手题
@@ -216,3 +240,26 @@ cat /proc/sys/net/ipv4/ip_local_port_range
 
 > [!note]- 参考答案
 > 超时可能是包丢失、过滤或对端无响应；拒绝通常表示可达但目标端口无监听或明确拒绝。抓包并查看 SYN、RST、重传和监听队列状态。
+
+## 3. 预测题
+
+```bash
+# 客户端连上后立刻 close，服务端 backlog 里留着未 accept 的连接
+ss -tan | grep 8080
+```
+
+1. 服务端收到 SYN 之后、收到第三次 ACK 之前，处于哪个状态？这期间能往这条连接写业务数据吗？
+2. 谁最终进入 `TIME_WAIT`？为什么要等 2MSL？
+
+> [!note]- 判分锚
+> 普通握手为 `SYN_RCVD`，此时连接尚未建立；TCP Fast Open 等扩展可改变数据发送时机；`TIME_WAIT` 落在**主动关闭方**，2MSL 用来吸收路径上的旧报文、并留出最后一次 ACK 重传的窗口。答“TIME_WAIT 总在服务端”记 L2。
+
+## 4. 迁移题
+
+线上 `ss -tan` 里出现几万条 `CLOSE_WAIT`，同时 `TIME_WAIT` 不多。
+
+1. 各指向什么问题？
+2. 哪一种是你代码该改的，哪一种多半是拓扑/短连接造成的？
+
+> [!note]- 判分锚
+> `CLOSE_WAIT` 堆积 = 对端已关、本端没 `close`（多半是代码没释放 fd 或异常路径漏关），要改代码；`TIME_WAIT` 多通常是短连接 + 本端主动关，考虑连接复用或由客户端关。把两者说成同一件事记 L1。

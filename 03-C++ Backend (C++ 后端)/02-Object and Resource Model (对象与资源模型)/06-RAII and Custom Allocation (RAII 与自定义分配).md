@@ -157,6 +157,35 @@ void pool_example() {
 
 规范参考：[对齐规则](https://eel.is/c++draft/basic.align)、[PMR 资源](https://eel.is/c++draft/mem.res)。
 
+# 异常路径中的所有权转移
+
+独占资源的移动应把释放责任从源转给目标，源仍须可安全析构。下面用自定义删除器计数，演示异常展开期间恰好一次释放；计数器必须活得比删除器更久。
+
+```cpp
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+struct Deleter { int* count; void operator()(int* p) const { ++*count; delete p; } };
+int main() {
+    int released = 0;
+    try {
+        std::unique_ptr<int, Deleter> a(new int(7), Deleter{&released});
+        auto b = std::move(a);
+        std::cout << (a == nullptr) << ' ' << *b << '\n';
+        throw std::runtime_error("failure");
+    } catch (const std::exception&) { std::cout << released << '\n'; }
+}
+```
+
+输出 `1 7`、`1`。自动释放不等于操作具有强异常保证，也不保证实际文件关闭或网络提交成功。
+
+## 验证与追问
+
+为什么移动后源指针为空仍可安全析构？
+
+> [!note]- 参考答案
+> unique_ptr 的所有权已转移给 b；空的 a 不调用删除器，异常展开时 b 释放一次。
+
 # 考察题目
 
 ## 1. 动手题
@@ -172,3 +201,36 @@ void pool_example() {
 
 > [!note]- 参考答案
 > 让资源由 RAII 对象独占，构造成功后析构负责释放；异常沿栈展开会析构已构造对象。自定义分配只改变存储来源，不替代所有权契约。
+
+## 3. 预测题
+
+```cpp
+std::mutex m;
+void f() {
+    m.lock();
+    may_throw();      // 抛异常
+    m.unlock();
+}
+
+struct Conn {
+    int fd;
+    Conn(int f) : fd(f) { if (f < 0) throw std::runtime_error("bad fd"); }
+    ~Conn() { if (fd >= 0) ::close(fd); }
+};
+```
+
+1. `may_throw()` 抛异常后，锁处于什么状态？后续线程会怎样？
+2. `Conn` 的构造函数抛异常时，`~Conn()` 会被调用吗？那 `fd` 谁来关？
+
+> [!note]- 判分锚
+> 第 1 问：锁不释放，其他试图获取同一把锁的线程可能一直阻塞；要用 `lock_guard` 让栈展开时析构解锁。第 2 问：构造未完成的对象不会析构；本例仅 `f < 0` 时抛异常，约定负值不是有效 fd，因此无需关闭。若未来在接收有效 fd 后再抛异常，则必须在此之前把已获取资源交给 RAII 成员或局部守卫。答“析构会兜底”记 L2——这正是构造函数里最容易漏的一处。
+
+## 4. 迁移题
+
+给 socket 写一个 move-only 的 RAII 封装：
+
+1. 需要显式声明或删除哪几个特殊成员？
+2. 移动后源对象必须处于什么状态，为什么？
+
+> [!note]- 判分锚
+> 至少要说出：删拷贝构造/拷贝赋值，定义移动构造/移动赋值，析构关闭；移动后源对象必须处于不再拥有该描述符且可安全析构的状态；本例可将 `fd` 置为 -1，也可用其他明确的无效状态，否则可能二次关闭。只写“用 unique_ptr 包一下”没答到置空这一点，记 L2。

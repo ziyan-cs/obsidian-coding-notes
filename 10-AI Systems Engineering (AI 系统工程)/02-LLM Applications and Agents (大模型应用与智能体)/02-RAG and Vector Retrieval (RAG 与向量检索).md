@@ -51,6 +51,39 @@ source -> parse -> normalize -> chunk -> metadata and ACL
 
 **排障演练**：若系统答错“当前报销上限”，依次核对源文档版本、索引内是否仍有旧 chunk、权限过滤后的候选数、关键词/向量召回与重排顺序、最终引用和生成答案。若正确证据不在 top-k，先修数据与检索；若证据存在但回答仍错，再检查上下文构造与生成。无授权证据或证据冲突时拒答或转人工，不能用模型常识补齐公司内部规则。
 
+# 一次检索怎样产生答案
+
+RAG（检索增强生成）先把文档拆成带来源、版本和权限的片段；查询时在**允许访问的范围**找候选，把选中的证据放进模型上下文，要求回答时指明来源。embedding 将文本映射到向量；余弦等距离衡量向量接近程度，不保证事实正确或拥有权限。关键词能命中精确编号但会漏掉改写；向量可能召回相近表述但也可能误召回。重排只能重排已有候选，不能找回完全漏掉的证据。
+
+精确向量检索逐个计算合格候选；近似最近邻（ANN）用索引换取查询效率，可能漏掉精确 top-k。阈值、过滤与近似索引实现差异需按目标系统验证。[Elasticsearch kNN 文档](https://www.elastic.co/docs/solutions/search/vector/knn)区分两种路径，并要求其查询和文档向量使用同一模型与维度；这是该产品文档，不是所有非对称双编码模型的通用规则。核验于 2026-11-30，部署应按具体版本复核。
+
+下面用手写二维向量演示**精确余弦排序与检索前权限过滤**，不是实际 embedding 或向量数据库。运行 `python3 rag_demo.py`，输出 `['v2']`、`[]`；第二行是跨租户过滤的反例。这里不实现生成和拒答，只返回候选。
+
+```python
+from math import sqrt
+
+def cosine(a, b):
+    return sum(x*y for x, y in zip(a, b)) / (sqrt(sum(x*x for x in a)) * sqrt(sum(y*y for y in b)))
+
+chunks = [
+    {"id": "v1", "tenant": "t1", "current": False, "v": (1, 0)},
+    {"id": "v2", "tenant": "t1", "current": True, "v": (0.9, 0.1)},
+    {"id": "private", "tenant": "t2", "current": True, "v": (1, 0)},
+]
+def search(tenant, query, k):
+    allowed = [c for c in chunks if c["tenant"] == tenant and c["current"]]
+    return [c["id"] for c in sorted(allowed, key=lambda c: cosine(query, c["v"]), reverse=True)[:k]]
+
+assert search("t1", (1, 0), 2) == ["v2"]
+assert search("t3", (1, 0), 2) == []
+print(search("t1", (1, 0), 2))
+print(search("t3", (1, 0), 2))
+```
+
+实验假设向量非零且维度一致。生产中还要验证过滤与缓存隔离、权限撤销传播；若先跨租户召回再过滤，候选、日志和排序阶段可能已经暴露信息，且候选不足会损害召回。某些产品支持的过滤位置和保证不同，要验证其具体实现。
+
+**可核对指标示例**：四个有答案的问题中，三个的至少一条标注证据进入 top-5，则 hit@5 为 3/4；这不是所有相关片段的 recall。若标注的相关片段共 8 个、其中 5 个进入各自问题的 top-5，micro recall@5 为 5/8。无答案问题不放入证据召回分母，应另报正确拒答率；跨权限样本单独报告泄漏数，不能用总体平均掩盖。标注集应按文档/时间等分组隔离调参与测试，避免相似问题泄漏；小样本只适合作链路诊断。
+
 # 考察题目
 
 ## 1. 动手题

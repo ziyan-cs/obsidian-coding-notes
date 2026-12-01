@@ -82,3 +82,41 @@ repository 单元测试可验证 SQL 参数与错误转换，集成测试应使�
 
 > [!note]- 参考答案
 > 确保结果集关闭，事务失败回滚、成功提交，并传播 context；连接池复用连接，不等于事务可跨请求共享。
+
+> 相关：[[01-SQL Definition and Manipulation (SQL 定义与数据操作)]]
+
+
+# 初学者推演：一次转账到底保护什么
+
+假设 A=100、B=20，转账 30 的不变量是总额仍为 120，且不允许负余额。事务不是自动替你验证这些条件：先校验金额为正、账户不同，再按稳定顺序锁定两行并检查账户存在、余额足够；两次更新和幂等记录一起提交。两笔并发转账若仅先读余额再无条件更新，可能发生丢失更新；应使用适合目标数据库的行锁或带余额条件的原子更新，并检查影响行数。锁顺序能降低死锁风险，不能保证消除死锁。
+
+`Commit` 返回网络错误时不能断言已经回滚：提交结果可能未知。用客户端稳定请求 ID 加唯一约束，在新连接上查询持久化结果；如果必须重试，复用同一 ID，不能生成新 ID。外部支付等副作用不能靠数据库事务自动回滚，需要 outbox 或对方幂等接口。
+
+下面是**内存模型**：演示先验证后一起替换状态，不是数据库事务、并发控制或持久化的实现。保存为 `main.go` 后 `go run main.go`；失败分支的输出也要核对。
+
+```go
+package main
+
+import "fmt"
+
+func transfer(a, b *int, amount int) error {
+    if a == b || amount <= 0 { return fmt.Errorf("invalid transfer") }
+    if *a < amount { return fmt.Errorf("insufficient funds") }
+    nextA, nextB := *a-amount, *b+amount
+    *a, *b = nextA, nextB
+    return nil
+}
+func main() {
+    a, b := 100, 20
+    fmt.Println(transfer(&a, &b, 30), a, b)
+    fmt.Println(transfer(&a, &b, 100), a, b)
+}
+```
+
+预期：`<nil> 70 50`，然后 `insufficient funds 70 50`。真实数据库还须测试隔离级别、锁等待、回滚、唯一约束与提交结果未知；本模型不能证明这些行为。
+
+> [!question]- 自测：为什么检查余额后还要加锁或条件更新？
+> 两个事务可能同时读到旧余额，各自通过检查；必须通过目标数据库的锁或原子条件更新将竞争纳入约束，并验证受影响行数。
+
+> [!question]- 自测：`sql.Open` 成功是否说明 SQL 可执行？
+> 否；它通常不验证可达性，`PingContext` 可检查连接，但也不能证明后续查询权限、表结构和所有业务 SQL 正确。

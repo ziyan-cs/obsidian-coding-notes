@@ -59,6 +59,42 @@ syntax/schema -> semantic constraints -> authorization/state -> execute idempote
 
 **参考资料：** [NIST AI Risk Management Framework](https://www.nist.gov/itl/ai-risk-management-framework) · [OWASP Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/)
 
+# 从模型建议到受控动作：本地反例
+
+下面只模拟应用侧检查，不调用模型、数据库或支付接口。输入是 JSON 字符串，用户身份和订单余额来自服务端可信状态；先解析和检查形状，再检查租户和余额。即使 JSON 合法，跨租户操作仍必须拒绝。
+
+```python
+import json
+
+def check(raw, tenant, orders):
+    try:
+        x = json.loads(raw)
+    except (ValueError, TypeError):
+        return "invalid_json"
+    if not isinstance(x, dict) or set(x) != {"order_id", "amount"}:
+        return "invalid_shape"
+    if type(x["order_id"]) is not int or type(x["amount"]) is not int:
+        return "invalid_shape"
+    order = orders.get(x["order_id"])
+    if order is None or order["tenant"] != tenant:
+        return "denied"
+    if not 0 < x["amount"] <= order["balance"]:
+        return "invalid_amount"
+    return "accepted_for_further_checks"
+
+orders = {42: {"tenant": "A", "balance": 100}}
+assert check('{"order_id":42,"amount":50}', "A", orders) == "accepted_for_further_checks"
+assert check('{"order_id":42,"amount":50}', "B", orders) == "denied"
+assert check('{"order_id":42,"amount":101}', "A", orders) == "invalid_amount"
+assert check('{"order_id":42,"amount":true}', "A", orders) == "invalid_shape"
+assert check('{', "A", orders) == "invalid_json"
+print("valid candidate accepted; four counterexamples rejected")
+```
+
+预期输出 `valid candidate accepted; four counterexamples rejected`。这里的 accepted **不是已授权退款**：还缺操作者权限、订单状态、并发余额控制、幂等、持久化与审计；不能用于生产。测试只证明本地模拟逻辑，不证明供应商服务或退款事务。
+
+以 [OpenAI Structured Outputs 文档](https://developers.openai.com/api/docs/guides/structured-outputs)为具体产品例子（核验 2026-11-30）：其严格结构化模式针对支持的 schema 与正常完成的非拒答结果提供结构约束；拒答、未完成和接口错误须另行处理。JSON mode 不保证符合指定 schema。以上不是所有 provider 的统一承诺，版本与支持范围应以调用时文档为准；两种模式都不能代替业务校验。
+
 # 考察题目
 
 ## 1. 动手题

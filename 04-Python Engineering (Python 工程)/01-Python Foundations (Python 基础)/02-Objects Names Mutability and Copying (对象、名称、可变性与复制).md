@@ -102,6 +102,36 @@ dict key 和 set 元素必须可哈希，并且存放期间哈希值稳定。不
 
 **参考资料：** [Python Data Model](https://docs.python.org/3/reference/datamodel.html) · [copy — Shallow and deep copy operations](https://docs.python.org/3/library/copy.html)
 
+# 动手观察对象图
+
+先画箭头：`a` 和 `alias` 指向同一外层列表；`shallow` 指向新外层列表，但它的第一个元素仍指向原内层列表。局部重绑只移动一个名称的箭头，不会替换调用方名称。
+
+```python
+from copy import deepcopy
+
+a = [[1]]
+alias = a
+shallow = a.copy()
+deep = deepcopy(a)
+shallow[0].append(2)
+assert alias == [[1, 2]] and deep == [[1]]
+assert shallow is not a and shallow[0] is a[0]
+
+def rebind(value):
+    value = []
+
+rebind(a)
+assert a == [[1, 2]]
+try:
+    hash(([1],))
+except TypeError:
+    pass
+else:
+    raise AssertionError("包含列表的 tuple 不可哈希")
+```
+
+`deepcopy` 会保留对象图内的共享关系，并通过 memo 处理循环；它不是对所有资源均可复制的承诺。不可变对象可能直接复用，检查隔离应检查相关可变子对象，而不是要求所有身份都不同。
+
 # 考察题目
 
 ## 1. 预测输出：共享引用

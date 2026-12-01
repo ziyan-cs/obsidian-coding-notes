@@ -135,6 +135,39 @@ ctest --test-dir build/dev --output-on-failure
 3. 用 `cmake --build build --verbose` 检查实际命令；若头文件找不到，追踪它应由哪个 target 的 usage requirement 提供。
 4. 用单配置与多配置生成器分别构建并运行测试，记录差异。
 
+# 补全最小工程并观察传播
+
+上面的 CMake 文件还需要以下三个实现文件。库对外提供声明、实现文件提供定义；可执行文件与测试各自是消费者，不需要手写 `-Iinclude`。
+
+```cpp
+// include/demo/math.hpp
+#pragma once
+namespace demo { int add(int a, int b); }
+```
+
+```cpp
+// src/math.cpp
+#include <demo/math.hpp>
+namespace demo { int add(int a, int b) { return a + b; } }
+```
+
+```cpp
+// src/main.cpp
+#include <demo/math.hpp>
+#include <iostream>
+int main() { std::cout << demo::add(2, 3) << '\n'; }
+```
+
+```cpp
+// tests/math_test.cpp
+#include <demo/math.hpp>
+int main() { return demo::add(2, 3) == 5 ? 0 : 1; }
+```
+
+按目录树保存后运行前文命令，再运行 `./build/demo_app`，应输出 `5`，CTest 应报告测试通过。将 include 路径暂改为 `PRIVATE` 后，在干净目录构建：库自身仍可找到头，消费者编译应报找不到 `demo/math.hpp`；恢复 `PUBLIC` 并重新配置。测试使用返回码而非 `assert`，避免 Release 下 `NDEBUG` 把检查去掉。
+
+构建时编译器把各 `.cpp` 翻译成目标文件，链接器再解析目标文件间的外部符号；动态库的装载通常还需运行时定位共享对象。找不到头通常是编译阶段，`undefined reference` 多在链接阶段，运行时找不到 `.so` 则是装载阶段：先确认失败阶段，再选择检查 include、链接命令或运行时搜索路径，不能用加 `-I` 修复缺失符号。
+
 # 检查理解
 
 1. 为什么 `target_link_libraries(app PRIVATE lib)` 可能同时带来 include 路径？
@@ -168,3 +201,5 @@ ctest --test-dir build/dev --output-on-failure
 
 > [!note]- 参考答案
 > 下游编译也需要该路径，应作为 PUBLIC 使用要求传播；只在库自身实现使用的路径为 PRIVATE。依赖关系应挂在 target 上而非全局污染。
+
+> 相关：[[02-CMake and Dependencies (CMake 与依赖)]]

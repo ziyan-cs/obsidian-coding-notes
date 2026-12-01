@@ -201,3 +201,20 @@ query:   read projection; expose version/staleness policy when needed
 
 > [!note]- 参考答案
 > 不会。拆分引入网络、部署、一致性和观测成本；先按职责和故障边界划分模块，只有独立扩展或交付需求支持时再引入服务边界。
+
+> 相关：[[03-Requirements Architecture and Milestones (需求架构与里程碑)]]
+
+## 可实测：消息重复与幂等
+
+以下是完整 Python 3 小实验，保存为 `demo.py` 后运行 `python3 demo.py`。预期：重复投递后余额 8。这是进程内模型；生产中去重记录和业务修改须在同一持久事务内，且需处理并发。
+
+```python
+seen, balance = set(), 0
+def apply(event_id, amount):
+    global balance
+    if event_id in seen: return
+    seen.add(event_id); balance += amount
+apply("e1", 5); apply("e1", 5); apply("e2", 3)
+assert balance == 8
+print("重复投递后余额", balance)
+```

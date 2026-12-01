@@ -230,7 +230,7 @@ std::once_flag flag;
 void init() { /* 只执行一次 */ }
 
 void worker() {
-    std::call_once(flag, init);  // 多线程同时调用，只有第一个会执行 init
+    std::call_once(flag, init);  // 多线程同时调用，成功初始化一次；若抛异常，下次调用可重试
     // 之后的工作
 }
 ```
@@ -354,7 +354,7 @@ void use_resource() {
 // ✅ 条件变量适合：等待队列非空/缓冲区有数据
 // ✅ 信号量适合：限制同时访问数据库连接数
 
-// C++17 前没有标准信号量，可以用条件变量模拟
+// C++20 前没有标准信号量，可以用条件变量模拟
 // C++20 提供了 std::counting_semaphore
 ```
 
@@ -375,6 +375,45 @@ cv.notify_one();
 > **面试重点**：条件变量内部的 `wait` 做了三步：1）解锁 mutex；2）阻塞等待通知；3）被唤醒后重新加锁。所以 `wait` 需要 `unique_lock`（可手动 lock/unlock）而不是 `lock_guard`。
 
 **参考资料：** 下一步：[02-Atomics and Memory Order (原子与内存序)](<./02-Atomics and Memory Order (原子与内存序).md>)
+
+# 从状态推导等待协议
+
+以单次交付为例：`ready` 和 `value` 构成同一不变量，只有持锁才能观察或修改；通知不是消息，提前发出不会被保存，但 `ready` 会保存状态。生产者解锁与消费者随后成功加锁建立同步；消费者即使先收到通知，也必须在重获锁后检查谓词。
+
+下面程序输入固定为 42，先完成生产者再启动消费者，刻意覆盖“通知先于等待”。预期输出 `42`；不是用时间延迟证明正确性。
+
+```cpp
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <thread>
+int main() {
+    std::mutex m;
+    std::condition_variable cv;
+    bool ready = false;
+    int value = 0;
+    std::thread producer([&] {
+        { std::lock_guard<std::mutex> lock(m); value = 42; ready = true; }
+        cv.notify_one();
+    });
+    producer.join();
+    std::thread consumer([&] {
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [&] { return ready; });
+        std::cout << value << '\n';
+    });
+    consumer.join();
+}
+```
+
+编译运行：`g++ -std=c++17 -O2 -pthread -Wall -Wextra demo.cpp && ./a.out`。若去掉谓词改为裸 `wait`，提前发出的通知不会积存，程序可能永久等待。单次运行不能证明所有调度正确；关闭队列时还须在同一锁下设置 `closed`，以 `closed || !queue.empty()` 等待，广播后按排空契约退出。
+
+## 状态推演自测
+
+若队列关闭时仍有两项任务，两个消费者被唤醒后怎样退出？如何防止丢失最后一项？
+
+> [!note]- 可核答案
+> 在锁下检查队列，非空就各自取一项；仅当 `closed && empty` 才退出。取出与判空同锁保护；执行可在锁外，关闭方仍需 join 以等待执行完毕。
 
 # 考察题目
 

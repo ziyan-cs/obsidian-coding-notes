@@ -52,7 +52,7 @@ else
 // 下次 append 只需抄一次，避免频繁 realloc
 ```
 
-**惰性释放：** `sdstrim(s, "X")` 仅修改指针位置，不释放内存；`sdsclear(s)` 将 len 置 0 但保留 alloc。真正释放用 `sdsfree()`。
+**惰性释放：** `sdstrim(s, "X")` 可移动保留的数据并修改长度，不释放内存；`sdsclear(s)` 将 len 置 0 但保留 alloc。真正释放用 `sdsfree()`。
 
 ## SDS API 速查
 
@@ -67,7 +67,7 @@ sdsrange(s, 0, 2);             // 取子串 [0,2]
 sdsfree(s);                     // 释放
 ```
 
-**API 设计特点：** 修改 SDS 的 API 都返回 `sds*`（可能因 realloc 改变地址），调用者必须用返回值。
+**API 设计特点：** 可能重新分配的 SDS API 返回 `sds`（可能因 realloc 改变地址），调用者必须用返回值。
 
 > [!example]- 题型索引
 > | 题型 | 要点 |
@@ -159,7 +159,7 @@ List 通常使用 quicklist 组织节点，不应套用 Hash 的阈值。
 > [!example]- 题型索引
 > | 题型 | 要点 |
 > |------|------|
-> | ziplist 连锁更新 | 修改一个 entry 导致后续 entry 的 prev_len 扩张，概率极低 |
+> | ziplist 连锁更新 | 修改一个 entry 导致后续 entry 的 prev_len 扩张，取决于数据分布 |
 > | listpack 解决了什么 | 去掉 prev_len 字段，消除连锁更新 |
 > | ziplist 优点 | 内存连续，CPU 缓存友好，小数据时比 hashtable 省内存 |
 > | 什么时候升级 | 按当前版本与对象类型的编码阈值决定；不要背统一的 64B 规则 |
@@ -183,7 +183,7 @@ Redis Sorted Set 的有序结构核心，基于多级索引的链表：
 在跳表中查找数值 31：
 从最高层级开始，在每一层向后跳跃遍历。
 25 往后到 55（数值过大），下降一层 → 从 25 向后找到 31
-Time complexity: O(log n)
+期望时间复杂度：O(log n)；最坏可退化为 O(n)
 
 Level 3: HEAD ──────────→ 17 ──────→ 25 ─────────────→ 55 ─────────────→ ∞
 
@@ -232,11 +232,13 @@ int zslRandomLevel(void) {
 
 ## 操作复杂度
 
+下表为结构层面的典型复杂度：跳表为随机化期望值，最坏可退化；平衡树假设保持平衡，范围查询输出 k 项。B+ 树的实际 I/O 与节点扇出、存储布局有关，不能仅凭渐进复杂度断定最优。
+
 | 操作 | 跳表 | 平衡树 | B+ 树 |
 |------|------|--------|-------|
 | 查找 | O(log n) | O(log n) | O(log n) |
 | 插入 | O(log n) | O(log n) | O(log n) |
-| 范围查询 | O(log n + k) | O(log n + k) | O(log n + k) ← 最优 |
+| 范围查询 | O(log n + k) | O(log n + k) | O(log n + k) |
 | 实现难度 | 简单 | 复杂（AVL 旋转/红黑染色） | 中等 |
 | 内存 | 约 1.33× 指针（avg） | 2× 指针 | 更高 |
 | 缓存友好 | 差（跳跃式访问） | 差 | 好（页式存储） |
@@ -251,7 +253,7 @@ int zslRandomLevel(void) {
 ```c
 // 大型 ZSet 的结构示意；小型 ZSet 在 Redis >= 7.0 通常使用 listpack
 typedef struct zset {
-    dict *dict;         // key→score 映射（O(1) 查分值）
+    dict *dict;         // 元素查找通常期望 O(1)，具体值布局依版本
     zskiplist *zsl;    // score→key 排序（范围查询）
 } zset;
 ```
@@ -268,7 +270,7 @@ typedef struct zset {
 > | 层高概率 P=1/4 | 经验值的分时，指针数约 1.33n，查询性能好 |
 > | 跳表 vs B+ 树 | B+ 树磁盘 I/O 少（页式存储），跳表内存友好 |
 > | ZRANGE 实现 | 沿第一层 forward 指针遍历（已排序的双向链表） |
-> | dict 的作用 | 需要 O(1) 查某个元素的 score（ZSCORE） |
+> | dict 的作用 | 通过字典期望 O(1) 定位元素；具体编码和布局依版本 |
 >
 
 > [!tip]- **工程要点**
@@ -284,7 +286,7 @@ typedef struct zset {
 ## Redis dict 结构
 
 ```c
-// Redis 字典核心结构
+// Redis 6.2 风格的字典结构示意，并非所有版本的实际布局
 typedef struct dict {
     dictType *type;          // 类型特定函数（hash/compare/keydup...）
     void *privdata;          // 私有数据
@@ -322,13 +324,13 @@ typedef struct dictEntry {
 // fork 子进程期间为减少 copy-on-write 可能延后普通扩容，强制扩容阈值亦属实现细节
 // 缩容阈值同样属于版本实现细节，具体以目标版本源码/配置验证
 
-// 扩容后新 size = 第一个 >= ht[0].used * 2 的 2^n
+// Redis 6.2 常规扩容请求 used * 2，再向上取 2 的幂；其他版本与情形不可一概而论
 ```
 
 ### 渐进式 Rehash
 
 ```c
-// 核心思想：分批迁移，避免一次 rehash 阻塞服务
+// Redis 6.2 风格的简化伪代码：分批迁移降低单次工作量，不保证零阻塞
 void dictRehash(dict *d, int n) {
     int empty_visits = n * 10;  // 最多遍历的空桶数
     while (n-- && d->ht[0].used != 0) {
@@ -362,30 +364,30 @@ void dictRehash(dict *d, int n) {
 ```
 
 **渐进式 rehash 的关键设计：**
-1. **分步执行**：每次增删改查操作都会顺带迁移一小批（`_dictRehashStep`）
-2. **空闲时主动迁移**：`serverCron` 定时调用 `databasesCron` → `incrementallyRehash`
-3. **读写同时查两张表**：rehash 期间增删改查先在 ht[0] 操作，同时迁移到 ht[1]
+1. **分步执行**：有关字典操作可能顺带调用 `_dictRehashStep`；迭代器、暂停 rehash 或版本策略可使其跳过，不能说每次操作必迁移。
+2. **后台推进**：Redis 6.2 在配置及条件允许时可经 `serverCron` → `databasesCron` → `incrementallyRehash` 推进，不保证每次 cron 都迁移。
+3. **查找已有键**：rehash 期间先查旧表，必要时再查新表；更新或删除作用于找到键的那张表，而非一律操作旧表。
 4. **新增只进 ht[1]**：rehash 期间新插入的数据直接放 ht[1]，ht[0] 只减不增
 
 ## 对比 Java HashMap
 
 | 特性 | Redis dict | Java HashMap |
 |------|-----------|-------------|
-| 冲突解决 | 链地址法（头插） | 链地址 + 红黑树（≥8 转树） |
-| rehash 方式 | 渐进式（不阻塞） | 一次性 rehash |
-| 扩容因子 | 负载因子 ≥ 1 | 负载因子 ≥ 0.75 |
+| 冲突解决 | 链地址法（头插） | 链地址 + 红黑树（还受表容量等条件约束） |
+| rehash 方式 | 渐进式（降低集中停顿，不保证不阻塞） | 一次性 rehash |
+| 扩容因子 | 常规约 ≥ 1，延后及强制策略依版本 | 默认 0.75，可配置 |
 | 容量 | 2^n（用 & 取模） | 2^n |
-| 缩容 | 支持（< 0.1） | 不支持（`trimToSize` 手动） |
+| 缩容 | 支持（触发条件依版本而异） | 无自动缩容；可重建 HashMap |
 
 > [!example]- 题型索引
 > | 题型 | 要点 |
 > |------|------|
-> | 渐进式 rehash 如何不阻塞 | 每次操作只迁移 1 个 bucket，穿插在正常请求中 |
+> | 渐进式 rehash 如何减轻停顿 | 分批迁移桶，单桶碰撞链仍可能较长 |
 > | rehash 期间查询流程 | 先查 ht[0]，没找到再查 ht[1] |
 > | 新数据写入 | rehash 期间新增到 ht[1] |
-> | 扩容后容量 | `>= used * 2` 的最小 2^n |
-> | 缩容条件 | 负载因子 < 0.1 |
-> | 为什么用链地址 | 不支持 O(1) 内存分配（节点独立分配），比开放地址更灵活 |
+> | 扩容后容量 | Redis 6.2 常规扩容请求 `used * 2` 后向上取 2 的幂；依版本和路径而异 |
+> | 缩容条件 | 依版本实现而定 |
+> | 为什么用链地址 | 冲突元素可通过链表组织；需承担节点和指针开销 |
 >
 
 > [!tip]- **工程要点**
@@ -395,6 +397,13 @@ void dictRehash(dict *d, int n) {
 >
 
 **参考资料：** 下一步：[02-Redis Persistence and Eviction (Redis 持久化与淘汰)](<./02-Redis Persistence and Eviction (Redis 持久化与淘汰).md>)
+
+
+# 选型练习：操作与数据模型
+
+给每个用户维护去重标签：`SADD user:42:tags cpp redis` 后重复添加 `cpp` 不会增加成员数，`SISMEMBER` 判断成员资格；若要按分数排序则用 ZSet，Hash 则适合字段到值映射。不要用 `SMEMBERS` 一次取无限大集合：用 `SSCAN` 分批消费，但迭代可能重复，且并发修改时并非快照。
+
+同分 ZSet 的成员按字节字典序排序；跳表复杂度是随机层高下的**期望**，不是最坏保证。SDS 能存 NUL 不意味着传给以 NUL 结束的 C API 时仍保留全部内容。上述内部结构为历史版本示意，实际布局与阈值须核对部署版本。参考 Redis 官方源码 [6.2 dict.c](https://github.com/redis/redis/blob/6.2/src/dict.c)、[8.12.0 dict.c](https://github.com/redis/redis/blob/8.12.0/src/dict.c)：实现和强制扩容阈值已变化；命令层复杂度另见 [ZADD](https://redis.io/docs/latest/commands/zadd/)（每个元素 O(log N)），不要把结构期望和命令文档混为最坏延迟保证。
 
 # 考察题目
 
@@ -411,3 +420,5 @@ Redis 结构选型为什么不能只看命令时间复杂度？
 
 > [!note]- 参考答案
 > 还要看元素数量、编码、内存开销、访问模式、网络往返和持久化成本；用目标负载验证，而非只背 O(1)。
+
+> 相关：[[02-Redis Cache Patterns (Redis 缓存模式)]]

@@ -158,3 +158,36 @@ was available, which allowed an out-of-bounds read on partial input.
 
 > [!note]- 参考答案
 > 提交是快照与父子关系，分支是指向提交的引用，远端跟踪分支记录上次所见远端状态；小步提交并说明动机，推送前检查 diff 与测试。
+
+# 动手观察：同一文件的三个版本
+
+在**一次性练习仓库**执行（需要 Git 与 shell；不要在现有项目里执行 `git init`）：
+
+```bash
+mkdir git-model-lab && cd git-model-lab
+git init
+git config user.name Learner
+git config user.email learner@example.invalid
+printf 'v1\n' > demo.txt
+git add demo.txt && git commit -m 'add demo'
+printf 'v2\n' > demo.txt && git add demo.txt
+printf 'v3\n' > demo.txt
+git status --short
+git diff --staged -- demo.txt
+git diff -- demo.txt
+```
+
+此时 `HEAD`、index、工作区依次是 v1、v2、v3；两份 diff 分别展示 v1→v2 和 v2→v3。`git commit` 只提交 index 中的 v2，v3 仍留在工作区。`git diff HEAD` 比较 HEAD 与工作区最终状态，并非两份 diff 的简单文本拼接；默认不列出未跟踪文件，需结合 `git status`。
+
+## 分叉后的图如何读
+
+例如 `main` 从共同祖先 A 前进到 B，`feature` 从 A 前进到 C。站在 main 合并 feature：普通非快进合并产生 M，父提交依次为 B、C；如果 main 仍停在 A，则通常只将 main 快进到 C，不创建 M。使用 `--no-ff` 可明确要求生成合并提交。rebase 则把 C 的改动在 B 上重放为 C′，C′ 的父提交与原 C 不同，因此 ID 通常不同；遇到空提交、冲突或 patch 已存在时，具体行为还受选项影响。图中时间先后不等同于父子关系。
+
+`--force-with-lease` 检查远端引用是否符合本地预期，但后台 fetch 可能更新这个预期；强推前核对远端、明确协作者并考虑显式期望值，不能把它当成备份。
+
+## 自测答案
+
+1. 修改已全部 `git add`，工作区与 index 相同，但 index 与 HEAD 不同。
+2. 新提交的父提交等内容改变，提交对象内容及其哈希随之变化。
+3. 它是本地跟踪引用，仅在 fetch 等操作时更新；服务器之后仍可变化。
+4. 小步合并未完成代码；代价包括开关组合测试、权限和过期开关清理，敏感功能不能只靠隐藏 UI 保护。

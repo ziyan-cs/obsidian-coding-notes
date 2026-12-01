@@ -48,7 +48,7 @@ go test -race ./...
 go build ./...
 ```
 
-上面是跨平台编译检查；真正生成可执行文件时再按目标系统确定输出名（Windows 通常为 `.exe`）和目标架构。`go test -race` 只检查执行到的路径，不能证明不存在竞态。提交前确认日志不会输出 token、密码、完整 DSN 或敏感请求体。发布包必须记录 Go 版本、依赖版本、构建命令与迁移版本，避免“本机能跑”无法复现。
+上面是当前目标平台的编译检查；交叉编译需设置 GOOS、GOARCH，并注意 cgo 与目标工具链限制。真正生成可执行文件时再按目标系统确定输出名（Windows 通常为 `.exe`）和目标架构。`go test -race` 只检查执行到的路径，不能证明不存在竞态。提交前确认日志不会输出 token、密码、完整 DSN 或敏感请求体。发布包必须记录 Go 版本、依赖版本、构建命令与迁移版本，避免“本机能跑”无法复现。
 
 # 交付证据
 
@@ -79,3 +79,50 @@ Go 服务从入口到依赖关闭，应先定义哪些契约？
 
 > [!note]- 参考答案
 > 定义请求、业务、存储和配置边界，明确超时、错误、资源所有权与关闭顺序；从一条可测试的纵向路径逐步扩展。
+
+
+# 从一条请求理解纵向切片
+
+例如创建短链接：handler 把 JSON 解码成请求，service 判断目标地址与有效期，再让 repository 保存；成功后 handler 返回状态和响应。先用内存 repository 验证业务，让失败在一个边界内可定位；再换真库做集成测试。内存实现不能证明数据库唯一约束、事务或网络超时正确。
+
+下面是**独立测试文件** `workflow_test.go`，仅依赖标准库。将其放入已初始化 module 的空目录，运行 `go test -v`。它验证成功和非法输入，不模拟数据库或 HTTP。
+
+```go
+package practice
+
+import (
+    "errors"
+    "strings"
+    "testing"
+)
+
+var errEmpty = errors.New("empty target")
+
+type memoryRepo struct { values []string }
+func (r *memoryRepo) save(s string) { r.values = append(r.values, s) }
+func create(r *memoryRepo, target string) error {
+    target = strings.TrimSpace(target)
+    if target == "" { return errEmpty }
+    r.save(target)
+    return nil
+}
+func TestCreate(t *testing.T) {
+    for _, tc := range []struct { name, input string; wantErr bool; wantCount int }{
+        {"success", " https://example.com ", false, 1},
+        {"empty", "  ", true, 0},
+    } {
+        t.Run(tc.name, func(t *testing.T) {
+            r := &memoryRepo{}
+            err := create(r, tc.input)
+            if (err != nil) != tc.wantErr || (tc.wantErr && !errors.Is(err, errEmpty)) || len(r.values) != tc.wantCount {
+                t.Fatalf("err=%v values=%v", err, r.values)
+            }
+        })
+    }
+}
+```
+
+这里的空值检查仅演示业务失败路径，**不是 URL 安全校验**。表驱动测试每个子用例都创建新仓库，以防状态互相污染；实际服务还要测 HTTP 解码、数据库故障和取消。
+
+> [!question]- 自测：race 检测通过后能否断言服务没有竞态？
+> 不能；它只检查测试运行时实际执行的路径和遇到的并发时序。应结合压力、代码审查和更多测试，仍不能视为数学证明。

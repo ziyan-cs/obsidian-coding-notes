@@ -99,7 +99,7 @@ void *val = pthread_getspecific(key);   // 获取当前线程的值
 
 `pthread_create` 成功后，joinable 线程最终必须恰好被 `pthread_join` 或 `pthread_detach` 一次。线程函数返回只结束该线程，不释放 joinable 线程的全部实现资源；detached 线程自动回收，但调用方无法再等待结果。
 
-所有 pthread API 返回错误码而非依赖 `errno`，必须检查：
+这里使用的 `pthread_create`、`pthread_join` 等接口直接返回错误码而非通过 `errno` 报错，必须检查；并非所有 pthread 函数都采用相同返回约定：
 
 ```c
 int rc = pthread_create(&tid, NULL, worker, arg);
@@ -138,3 +138,39 @@ pthread 创建成功后不 join 也不 detach，会留下什么资源问题？
 
 > [!note]- 参考答案
 > 线程结束后其线程描述信息仍需 join 回收，或事先 detach；参数和返回值指向的数据也必须活到使用结束。
+
+# 可运行实验：参数所有权与 join
+
+成功创建后，工作线程可能在 `pthread_create` 返回前就运行；参数地址必须一直有效到线程读取完。`join` 既等待结束，也让调用者可以安全读取线程此前写入的结果；它不会替你释放参数指向的堆内存。下面参数由 main 持有，join 后验证结果。负例模式通过退出码 2 显示“还未执行 join”，**不是**去运行有数据竞争的未定义行为。
+
+```c
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+struct task { int input, output; };
+static void *work(void *p) {
+    struct task *t = p;
+    t->output = t->input * 2;
+    return NULL;
+}
+int main(int argc, char **argv) {
+    struct task t = {21, 0}; pthread_t id;
+    int e = pthread_create(&id, NULL, work, &t);
+    if (e) { fprintf(stderr, "create: %s\n", strerror(e)); return 1; }
+    if (argc > 1 && strcmp(argv[1], "nojoin") == 0) {
+        puts("unsafe to consume result before join");
+        pthread_join(id, NULL); /* 清理实验线程，不读取未同步结果 */
+        return 2;
+    }
+    e = pthread_join(id, NULL);
+    if (e) { fprintf(stderr, "join: %s\n", strerror(e)); return 1; }
+    printf("result=%d\n", t.output);
+    return t.output != 42;
+}
+```
+
+`cc -std=c11 -Wall -Wextra -pthread demo.c -o demo && ./demo` 应输出 `result=42`；`./demo nojoin` 应输出警告并以 2 退出。不要让 detached 线程引用提前离开作用域的栈对象；detach 仅回收线程实现资源，不替调用方管理任务数据。`pthread_key_create` 创建的 key 是进程内共享的标识，每个线程各自绑定值；析构函数在线程退出时按 POSIX 规则对非空值调用，删除 key 不会自动释放各线程值。
+
+> [!question]- 自测：join 与 detach 能互换吗？
+> 不能：detach 后无法通过 join 等待并取得返回值；若需要等任务完成，另建同步和数据所有权协议。单次成功执行不证明其他调度也安全。

@@ -109,6 +109,42 @@ def probe(repository: Path) -> str:
 
 官方参考：[argparse](https://docs.python.org/3/library/argparse.html) · [subprocess](https://docs.python.org/3/library/subprocess.html)。
 
+# 实操：配置覆盖和布尔值
+
+覆盖顺序需按“是否提供”而不是值的真假判断：命令行显式传 `0` 或 `False` 不能被默认值覆盖。下面的函数演示单个布尔配置项：空字符串是非法值，不代表未设置；生产代码还要校验配置文件结构，并避免输出密钥。
+
+```python
+def parse_bool(text: str) -> bool:
+    value = text.strip().lower()
+    if value in {"1", "true", "yes"}:
+        return True
+    if value in {"0", "false", "no"}:
+        return False
+    raise ValueError("invalid boolean")
+
+def choose(cli: bool | None, env: str | None, file_value: bool | None) -> bool:
+    if cli is not None:
+        return cli
+    if env is not None:
+        return parse_bool(env)
+    if file_value is not None:
+        return file_value
+    return False
+
+assert choose(False, "true", True) is False
+assert choose(None, "false", True) is False
+assert choose(None, None, True) is True
+try:
+    choose(None, "flase", None)
+except ValueError:
+    pass
+else:
+    raise AssertionError("invalid value accepted")
+print("configuration precedence: ok")
+```
+
+参数列表不是万能安全边界：目标程序仍会解析参数，用户给出的 `-...` 可能被当作选项；支持时在位置参数前加 `--`，并校验可执行文件、路径和运行权限。Windows 批处理文件等平台细节需按目标环境验证。`subprocess.run(timeout=...)` 超时会终止并等待直接子进程，但不保证清理它启动的后代。
+
 # 考察题目
 
 ## 1. 综合实现：安全写入的 CLI

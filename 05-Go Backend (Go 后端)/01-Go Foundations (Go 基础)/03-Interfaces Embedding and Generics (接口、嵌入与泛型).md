@@ -66,7 +66,7 @@ fmt.Println(err == nil) // false
 
 # Generics 的边界
 
-泛型适合算法和容器在多种类型上保持同一逻辑，并且类型关系在编译期可表达。constraint 定义允许的类型集合或行为；`comparable` 只保证可用于 `==` 和 map key，不表示有序。
+泛型适合算法和容器在多种类型上保持同一逻辑，并且类型关系在编译期可表达。constraint 定义允许的类型集合或行为；`comparable` 允许使用 `==` 和作为 map key，不表示有序；包含接口动态值时比较仍可能在运行时 panic，见下例。
 
 ```go
 func Contains[T comparable](items []T, target T) bool {
@@ -96,6 +96,40 @@ Go 1.27 新增**具体类型的泛型方法**，但 interface 的方法仍不能
 > [!question]- 自测：先回答再展开
 > 1. 为什么 `*User` 可能实现 interface，而 `User` 不实现？
 > 2. 哪种情况下该先写 interface，哪种情况下不该？
+
+# 动手：接口满足与 typed nil
+
+完整程序保存为 `main.go` 并运行。先观察接口的动态类型，再比较直接返回 nil 接口的结果。
+
+```go
+package main
+import "fmt"
+type Problem struct{}
+func (*Problem) Error() string { return "problem" }
+func bad() error { var p *Problem; return p }
+func good() error { return nil }
+func main() {
+    fmt.Println(bad() == nil, good() == nil) // false true
+    fmt.Printf("%T\n", bad()) // *main.Problem
+}
+```
+
+下面是**预期编译失败**的独立程序：`Thing` 的方法集没有指针接收者方法，而 `*Thing` 有。保存为另一个目录的 `main.go` 并运行 `go run main.go`；改成 `var _ Runner = (*Thing)(nil)` 可通过。
+
+```go
+package main
+type Runner interface { Run() }
+type Thing struct{}
+func (*Thing) Run() {}
+var _ Runner = Thing{} // 编译错误：Run has pointer receiver
+func main() {}
+```
+
+从 Go 1.20 起，接口类型如 `any` 可满足 `comparable` 约束，但若其动态值不可比较，执行 `==` 仍会 panic：例如 `Contains[any]([]any{[]int{1}}, []int{1})`。泛型比较不是对任意动态值的运行时安全保证。
+
+> [!question]- 自测与答案
+> 1. 为何 `Thing{}.Run()` 也不合法而可寻址变量 `x.Run()` 可以？**前者不可寻址**，后者可由编译器取地址；接口满足关系不因此改变。
+> 2. 是否每个具体类型都需要先设计接口？**不需要**；消费者确有多实现或隔离需求时再定义最小行为契约。
 
 # 考察题目
 

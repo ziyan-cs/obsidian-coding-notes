@@ -48,7 +48,7 @@ Client              Redis Main Process        Forked Child           Disk
   │                        │                      │   rename to      │
   │                        │                      │   dump.rdb ─────→│
   │                        │◄──── Notify parent ──┤                  │
-  │◄──── BGSAVE OK ────────┤                      │                  │
+  │  BGSAVE 已在启动子进程后返回；任务完成需另行查询状态            │
 ```
 
 **COW 代价：** fork 后，父进程对尚与子进程共享的内存页进行写入时会触发该页复制；页大小依操作系统与内存配置而变，不能假定每个命令只复制一个固定 4KB 页。需观察 fork 耗时、写入负载、内存余量和持久化任务状态；`rdb_changes_since_last_save` 仅表示快照后的写入计数，不是 COW 内存测量值。
@@ -81,7 +81,7 @@ Client              Redis Main Process        Forked Child           Disk
 > [!example]- 题型索引
 > | 题型 | 要点 |
 > |------|------|
-> | BGSAVE 为什么不阻塞 | fork 子进程读共享内存写入文件 |
+> | BGSAVE 为什么减少阻塞 | 子进程写文件，但 fork 和 COW 等仍可能造成延迟 |
 > | COW 对 Redis 的影响 | 写入量越大，子进程持有更多物理页，内存消耗可能翻倍 |
 > | SAVE 和 BGSAVE 的区别 | SAVE 主进程阻塞写；BGSAVE 子进程写 |
 > | RDB 适合什么场景 | 定时备份、灾备恢复、数据迁移 |
@@ -222,7 +222,7 @@ AOF 重写时，将当前内存数据以 RDB 格式写在 AOF 文件开头，后
 > | AOF 重写为什么用子进程 | 避免阻塞主进程 + fork 后的 COW 保证数据一致性 |
 > | AOF 文件损坏怎么办 | `redis-check-aof --fix` 修复 |
 > | 混合持久化加载流程 | 读文件头判断是否为 RDB → 加载 RDB → 重放剩余 AOF |
-> | AOF rewrite 中的增量处理 | 重写缓冲区记录重写期间的命令，完成后追加 |
+> | AOF rewrite 中的增量处理 | 旧版有重写缓冲区；Redis 7 多段 AOF 使用增量文件与 manifest |
 >
 
 > [!tip]- **工程要点**
@@ -269,7 +269,7 @@ void activeExpireCycle(void) {
             }
         }
         // 如果过期 key 比例 > 25%，继续循环
-        if (expired > 20/4) break;  // 需继续
+        if (expired <= 20/4) break;  // 过期比例低则结束本轮示意
     }
     // 最多执行 25ms，防止阻塞
 }
@@ -293,12 +293,12 @@ maxmemory-policy allkeys-lru       # 8 种策略之一
 
 | 策略 | 范围 | 淘汰依据 | 说明 |
 |------|------|---------|------|
-| `noeviction` | — | — | 直接返回 OOM 错误（写操作失败） |
+| `noeviction` | — | — | 需要额外内存的写入可能返回 OOM；并非所有写命令均失败 |
 | `allkeys-lru` | 所有 key | LRU | 淘汰最近最少使用的 key（最常用） |
 | `allkeys-lfu` | 所有 key | LFU | 淘汰访问频率最低的 key |
 | `allkeys-random` | 所有 key | 随机 | 随机淘汰 |
-| `volatile-lru` | 设置了 TTL 的 key | LRU | 淘汰最近最少使用的过期 key |
-| `volatile-lfu` | 设置了 TTL 的 key | LFU | 淘汰访问频率最低的过期 key |
+| `volatile-lru` | 设置了 TTL 的 key | LRU | 从设置 TTL 的 key 中近似淘汰最近最少使用者 |
+| `volatile-lfu` | 设置了 TTL 的 key | LFU | 从设置 TTL 的 key 中近似淘汰低频者 |
 | `volatile-random` | 设置了 TTL 的 key | 随机 | 随机淘汰 |
 | `volatile-ttl` | 设置了 TTL 的 key | TTL 最短 | 淘汰最快过期的 key |
 
@@ -342,7 +342,7 @@ Redis 4.0+ 支持 LFU 淘汰，用双向计数器：
 // counter = 1 + (counter * LFU_LOG_FACTOR) / ...
 // 最大值 255，所以频繁访问不会溢出
 
-// 衰减：每隔一定时间 counter 减半
+// 衰减：按经过的衰减周期减少计数，具体以版本实现为准
 // lfu-decay-time 1   # 每 1 分钟衰减一次
 ```
 
@@ -353,11 +353,11 @@ Redis 4.0+ 支持 LFU 淘汰，用双向计数器：
 > | 定期删除每次多久 | 由版本与运行时配置决定，需查当前文档/实测 |
 > | LRU 和 LFU 选哪个 | 请求频率均匀用 LRU；有热点用 LFU（某些 key 访问极高） |
 > | allkeys-lru 最常用 | 因为它对所有 key 公平，不会因未设 TTL 就留在内存 |
-> | 淘汰时是否立即释放内存 | 同步淘汰，一次可能淘汰多个 key 直到足够 |
+> | 淘汰时是否立即释放内存 | 取决于 lazyfree-lazy-eviction 等配置；可能异步释放 |
 >
 
 > [!tip]- **工程要点**
-> 生产环境通常 `maxmemory-policy allkeys-lru` + 合理设置 `maxmemory`（通常为机器内存的 50-70%，留余量给 COW 和 OS）。监控 `evicted_keys` 指标，如果持续增长说明内存不足需要扩容。
+> 生产环境通常 `maxmemory-policy allkeys-lru` + 合理设置 `maxmemory`（按 COW、复制缓冲、客户端缓冲和 OS 等实际峰值留余量）。监控 `evicted_keys` 与命中率、工作集和延迟共同判断；淘汰可能是设计预期。
 
 >
 
@@ -374,6 +374,13 @@ Redis 4.0+ 支持 LFU 淘汰，用双向计数器：
 
 **参考资料：** 下一步：[03-Cache Consistency Problems (缓存一致性问题)](<./03-Cache Consistency Problems (缓存一致性问题).md>)
 
+
+# 恢复点推演
+
+假设仅启用 RDB：10:00 快照完成，10:03 更新订单，10:05 进程连同内存丢失；若没有其他恢复来源，恢复后看不到该更新。若同时启用 AOF，结论取决于实际重启加载的 AOF 是否包含该写入及刷盘和存储故障。进程崩溃与断电不是相同故障实验。备份要独立保存并演练恢复，复制也可能复制误删。
+
+`BGSAVE` 返回成功通常只表示后台任务启动；查看 `INFO persistence` 的任务状态和最后结果，不能把返回值当成快照已完成。上文 RDB 字节图、旧 AOF rewrite 缓冲和 LRU/LFU 伪代码仅为历史机制示意，不是当前版本的格式或源码；校验与修复 AOF 前应先备份文件，修复可能截断数据。
+
 # 考察题目
 
 ## 1. 动手题
@@ -389,3 +396,5 @@ Redis 返回写入成功，断电后数据一定存在吗？
 
 > [!note]- 参考答案
 > 取决于 RDB/AOF 策略、刷盘时机和故障模型；过期与内存淘汰还会删除键。需要明确 Redis 在系统中的持久性承诺。
+
+> 相关：[[02-Redis Cache Patterns (Redis 缓存模式)]]

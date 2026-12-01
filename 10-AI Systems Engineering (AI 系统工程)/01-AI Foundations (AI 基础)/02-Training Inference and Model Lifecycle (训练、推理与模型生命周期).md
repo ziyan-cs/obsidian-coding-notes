@@ -51,6 +51,26 @@ API 上手快且省运维，自部署提供更多控制和数据边界，但需�
 
 **发布演练**：把一次升级视为“模型 + prompt + 索引 + 工具 schema”的整体发布。先固定 50 条离线回归样本，再用 shadow 比较新旧结果，最后 canary 小流量；分别设置质量、延迟、费用和安全护栏。若用户问题分布、知识库或供应商模型发生漂移，需用版本化的输入、检索结果与工具轨迹定位原因。回放涉及隐私数据时先授权、最小化和脱敏；回滚时恢复兼容的整套版本，而不只改模型别名。
 
+# 用一次发布定位变化
+
+推理时通常权重固定：请求变化只改变上下文，不会自动修改参数。训练则利用样本计算损失并更新参数；微调是在已有模型基础上继续更新全部或部分参数。普通请求日志不等于训练集，是否被用于训练取决于具体系统的政策和设置。
+
+**教学模型，不是真实推理性能测试**：两次发布的输入、模型、prompt 与索引如下，比较相同字段才能定位混杂因素。Python 3 本地运行：
+
+```python
+old = {"model": "m1", "prompt": "p1", "index": "i1", "input": "q1"}
+new = {"model": "m2", "prompt": "p1", "index": "i2", "input": "q1"}
+changed = sorted(k for k in old if old[k] != new[k])
+assert changed == ["index", "model"]
+assert len(changed) != 1  # 反例：不能将效果变化归因于单一模型
+print("changed:", ", ".join(changed))
+print("attribution: confounded")
+```
+
+预期 `changed: index, model`，随后 `attribution: confounded`。固定其他因素分别对比模型与索引，并在同一批样本、多次运行下观察质量波动；即使配置完全一致，远程服务仍可能存在非确定性。
+
+对于常见自回归服务，prefill 处理提示并建立中间状态，decode 迭代生成；KV cache 保存注意力计算的中间键值以减少重复计算，但占用内存。TTFT 是从请求发出到收到首 token 的时间，包含排队、网络和 prefill 等，不是纯 prefill 耗时。实际瓶颈与优化效果取决于实现、硬件和负载；参考 [Google Cloud 推理优化](https://cloud.google.com/discover/inference-optimization)（核验 2026-11-30，适用于文中讨论的自回归服务，不是所有模型的统一性能保证）。
+
 # 考察题目
 
 ## 1. 动手题

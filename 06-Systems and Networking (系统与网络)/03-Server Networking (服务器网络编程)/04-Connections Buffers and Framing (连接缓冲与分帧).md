@@ -180,3 +180,45 @@ socket 通常很快就处于可写状态，因此不应在输出缓冲为空时�
 
 > [!note]- 参考答案
 > 设置缓冲上限与高低水位，暂停读取、施加背压或关闭连接；增量解析必须处理半包、非法长度和部分写。
+
+## 3. 预测题
+
+一个慢客户端（每 100ms 只读 1KB），你的服务端每帧响应 100KB，输出缓冲没有上限。
+
+1. 连续 1000 个请求之后，进程内存会怎样？
+2. 正确的三步处置是什么？
+
+> [!note]- 判分锚
+> 输出缓冲无界增长 → 内存被吃光（可能先被 OOM killer 杀）；三步：发不完就保留剩余并关注 `EPOLLOUT`、**同时暂停继续读**（背压），发完取消 `EPOLLOUT`。只答“加个 buffer”或“加大 buffer”记 L1。
+
+## 4. 迁移题
+
+把“有界缓冲 + 增量解析”搬到请求体上限：
+
+1. 为什么分帧器必须设最大帧长？
+2. 客户端发一个声明 `Content-Length: 2GB` 的头，你的服务端应该在什么时候拒绝？
+
+> [!note]- 判分锚
+> 没有上限就是内存放大攻击；应在读到头部、校验长度时就拒绝，而不是先分配缓冲。答“等收完再判断”等于把攻击面打开了。只答“加超时”记 L1。
+
+## 可实测：碎片分帧与超长拒绝
+
+以下是完整 Python 3 小实验，保存为 `demo.py` 后运行 `python3 demo.py`。预期：碎片与多帧正确；超长拒绝。示例为解析器模型，未覆盖网络背压。
+
+```python
+import struct
+buf = bytearray()
+def feed(chunk):
+    buf.extend(chunk); out = []
+    while len(buf) >= 4:
+        n = struct.unpack("!I", buf[:4])[0]
+        if n > 8: raise ValueError("frame too large")
+        if len(buf) < 4 + n: break
+        out.append(bytes(buf[4:4+n])); del buf[:4+n]
+    return out
+wire = struct.pack("!I", 3) + b"abc" + struct.pack("!I", 1) + b"z"
+assert feed(wire[:2]) == [] and feed(wire[2:]) == [b"abc", b"z"]
+try: feed(struct.pack("!I", 9))
+except ValueError: print("碎片与多帧正确；超长拒绝")
+else: raise AssertionError("未拒绝超长帧")
+```

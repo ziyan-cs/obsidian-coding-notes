@@ -82,7 +82,7 @@ EXPLAIN SELECT * FROM user WHERE address = 'CN';
 **场景 1：未使用索引**
 ```sql
 -- 慢（type: ALL，全表扫描）
-EXPLAIN SELECT * FROM order WHERE status = 1;
+EXPLAIN SELECT * FROM `order` WHERE status = 1;
 
 -- 优化：添加索引
 CREATE INDEX idx_status ON `order`(status);
@@ -162,7 +162,7 @@ SELECT * FROM user WHERE age = 20;
 ## 基础概念
 
 - 索引是数据库中**加速查询**的一种数据结构，相当于表的「目录」
-- 查询时间复杂度从 `O(n)` 降低到 `O(log n)`
+- B+Tree 点查的定位成本通常随树高增长；范围扫描、回表、缓存与排序还会增加代价
 - 通过预排序，减少查询时的全表扫描次数
 - 占用额外存储空间；增删改操作需要维护索引，性能会有轻微损耗
 
@@ -186,12 +186,12 @@ CREATE TABLE [表名] (
 );
 
 -- 表创建完成后添加主键索引
-ALTER TABLE [表名] ADD   ;
+ALTER TABLE [表名] ADD PRIMARY KEY (id);
 ```
 
 - 唯一索引（Unique Index）
 
-	- 字段值不可重复（允许一个 NULL）
+	- 非 NULL 字段值不可重复（MySQL 唯一索引通常允许多个 NULL）
 	- 一张表可建多个，非聚簇索引
 
 ```sql
@@ -206,9 +206,8 @@ ALTER TABLE [表名] ADD UNIQUE INDEX idx_phone(phone);
 
 - 普通索引（Normal Index）
 
-	- 基于主键自动创建，一张表只能有一个
-	- 天然具备 `NOT NULL + UNIQUE` 约束
-	- InnoDB 中为聚簇索引，决定数据物理存储顺序
+	- 可有多个，不自动保证唯一或非空
+	- InnoDB 中通常为二级索引，叶子项带主键值
 
 ```sql
 -- 创建表时定义普通索引
@@ -241,7 +240,7 @@ ALTER TABLE [表名] ADD INDEX idx_user_goods(user_id, goods_id);
 - 全文索引（FULLTEXT）
 
 	- 用于文本字段的模糊查询（`MATCH AGAINST`）
-	- 支持中文分词，比 `LIKE '%xxx%'` 效率高很多
+	- 中文须选择适用的分词器（如 ngram）并验证配置；全文匹配语义不同于子串匹配，性能需实测
 
 ```sql
 -- 创建全文索引（MySQL 5.6+ InnoDB 支持）
@@ -274,8 +273,8 @@ SELECT * FROM [表名] WHERE MATCH(content) AGAINST('关键词');
 - 使用 `OR` 连接条件，且非所有条件都包含索引字段
 - 索引列参与运算、使用函数（如 `DATE(create_time)`）
 - 隐式类型转换（如 `VARCHAR` 字段和数字比较）
-- 使用 `LIKE '%xxx'` 或 `LIKE '%xxx%'`，无法利用索引
-- 范围查询（`>、<、BETWEEN`）会导致复合索引后续字段失效
+- 使用 `LIKE '%xxx'` 或 `LIKE '%xxx%'` 通常不能利用 B+Tree 前缀做范围定位，但计划仍可能扫描覆盖索引
+- 范围条件通常限制后续列进一步缩小连续扫描范围；后续列仍可能用于索引过滤、覆盖或特定排序，须看计划
 
 ### 索引相关 SQL 操作
 
@@ -315,7 +314,7 @@ slow_query_log_file = /var/log/mysql/slow.log
 long_query_time = 1            # 示例阈值；按 SLO、负载和日志成本设定
 log_queries_not_using_indexes = ON  # 未使用索引的查询也记录
 log_slow_admin_statements = ON  # 记录 ALTER TABLE 等慢管理语句
-min_examined_row_limit = 100    # 只记录扫描行数 > 100 的查询
+min_examined_row_limit = 100    # 记录至少扫描 100 行的查询（还受其他日志条件影响）
 ```
 
 ```sql
@@ -388,7 +387,7 @@ WHERE status = 'inactive'  -- 如果 99% 数据是 inactive
 -- 差（OFFSET 越大越慢）
 SELECT * FROM user ORDER BY id LIMIT 100000, 20;
 
--- 好（游标分页）
+-- 游标分页：100000 必须是上一页最后一行的 id，不是 OFFSET
 SELECT * FROM user WHERE id > 100000 ORDER BY id LIMIT 20;
 
 -- 好（延迟关联）
@@ -450,6 +449,23 @@ pt-query-digest /var/log/mysql/slow.log
 > [!tip]- **工程要点**：慢查询阈值、是否记录未用索引查询、采样与保留周期都要考虑日志量和 SLO。先按总耗时、调用频率、P95/P99、扫描/返回行比筛选，再用执行计划与真实参数验证。不要只为消除 `filesort` 或改变 SQL 形状而盲目加索引。
 
 **参考资料：** 下一步：[10-Connection Pool (连接池)](<./10-Connection Pool (连接池).md>)
+
+# 从查询目标到可证伪的优化
+
+例：`(tenant_id, created_at, id)` 索引支持固定租户后按时间、id 稳定排序；`tenant_id = ? AND created_at >= ? ORDER BY created_at, id LIMIT 20` 可从范围起点顺序读取。若改为 `ORDER BY id`，时间范围内不同时间的 id 并非全局有序，通常仍需排序。覆盖索引只免去获取未覆盖列的回表，并不意味着扫描行少。统计信息过旧可考虑 `ANALYZE TABLE`，但它会影响运行环境，应先评估并在测试库验证。
+
+以慢日志定位高总耗时的语句，记录参数、数据分布、计划、实际行数与 P95；只改变一项，再在同数据和负载下比较读延迟、写吞吐、索引空间。`EXPLAIN ANALYZE` 会实际执行查询，不能当作无副作用的静态检查。游标分页的游标必须来自上一页最后一行；非唯一排序要把主键作为平局打破项，并明确并发插入/删除时的快照语义，不能直接用偏移量当 ID。
+
+下面是 **Python 内存模拟**，证明 `OR` 改 `UNION ALL` 会重复，不执行 SQL 或测量 MySQL 性能：
+
+```python
+rows = [(1, 'Bob', 20), (2, 'Ann', 20), (3, 'Bob', 30)]
+original = [r for r in rows if r[1] == 'Bob' or r[2] == 20]
+union_all = [r for r in rows if r[1] == 'Bob'] + [r for r in rows if r[2] == 20]
+assert len(original) == 3 and len(union_all) == 4
+assert union_all.count(rows[0]) == 2
+print('OR=3, UNION ALL=4; overlap duplicated')
+```
 
 # 考察题目
 

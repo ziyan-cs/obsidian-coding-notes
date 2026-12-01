@@ -78,6 +78,7 @@ by_index = {index: value for index, value in enumerate(slow)}
 方括号推导式立即创建完整 list；圆括号生成器表达式按需产生元素，更适合一次消费的大输入：
 
 ~~~python
+lines = ["10", "", " 5 "]
 total = sum(int(line) for line in lines if line.strip())
 ~~~
 
@@ -91,6 +92,35 @@ total = sum(int(line) for line in lines if line.strip())
 练习：读取若干 `{user_id, endpoint, status}` 记录，输出每个 endpoint 的失败用户集合和失败次数。分别用循环与推导式实现，并说明哪一版更容易扩展错误校验。
 
 **参考资料：** [Python Tutorial: Data Structures](https://docs.python.org/3/tutorial/datastructures.html) · [Python Tutorial: Control Flow Tools](https://docs.python.org/3/tutorial/controlflow.html)
+
+# 从输入到校验：可运行的小例子
+
+先区分缺失与假值：空字符串不是“未传值”；类型转换与范围检查也分别可能失败。下面的完整程序调用 `normalize_port`，并捕获预期反例：
+
+```python
+def normalize_port(value: str | None) -> int:
+    if value is None:
+        return 8080
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid port: {port}")
+    return port
+
+assert normalize_port(None) == 8080
+assert normalize_port("443") == 443
+for value in ("", "0", "65536"):
+    try:
+        normalize_port(value)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(value)
+
+lines = ["10", "", " 5 "]
+assert sum(int(line) for line in lines if line.strip()) == 15
+```
+
+上方 `lines` 生成器片段已提供示例输入；生成器表达式创建时会求值最左侧 iterable，元素转换与过滤则在消费时进行。字典保持插入顺序，但更新已有键不会把它移动到末尾；删除后重新插入则会。
 
 # 考察题目
 

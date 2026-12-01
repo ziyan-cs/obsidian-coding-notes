@@ -25,7 +25,7 @@ Follower（跟随者）   → 被动接受 Leader 的日志
 
 ```
 Follower ->（选举超时，发起选举）-> Candidate ->（获得多数票）-> Leader
-                                              ->（选举超时）-> 回到 Follower
+                                              ->（再次超时）-> 新一轮 Candidate
 Leader ->（收到更高任期请求）-> Follower
 ```
 
@@ -41,7 +41,7 @@ Term 1        Term 2        Term 3          Term 4
 
 - Raft 时间被划分为不同 Term，每个 Term 以选举开始
 - 每个 Term 最多有一个 Leader
-- 如果选举失败（split vote），该 Term 无 Leader，立即进入下一 Term
+- 如果选举失败（split vote），该 Term 无 Leader；候选者在下一次选举超时后发起更高任期选举
 
 ## 选举流程
 
@@ -53,7 +53,7 @@ Term 1        Term 2        Term 3          Term 4
    -> 向其他节点发送 RequestVote RPC
 
 2. 收到 RequestVote 的节点：
-   - 如果 Candidate 的任期 >= 自己，且未在当前 Term 投票
+   - 若 Candidate 任期不旧，当前任期尚未投给其他候选者，且候选者日志至少同样新
    - 则投票给该 Candidate
 
 3. 获得超过半数投票的 Candidate 成为 Leader
@@ -61,31 +61,87 @@ Term 1        Term 2        Term 3          Term 4
    -> 重置其他节点的选举超时
 ```
 
+```text
+选举计时器示意（非可编译实现）：
+  在持锁状态下循环等待，使用截止时间和谓词处理虚假唤醒；
+  合法心跳或投票等事件按协议重置截止时间。
+  超时后持锁检查角色与任期，更新 term、投自己并先持久化；
+  释放锁后并行发送带日志末项信息的 RequestVote。
+  每份回复重新持锁检查任期、角色与投票去重；更高任期则退为 follower。
+  用托管任务和 RPC 超时管理生命周期；不可让后台任务引用已销毁的局部计数器。
+```
+原示意中的条件变量超时和并发投票逻辑只是框架；超时需可重置、线程要可取消，且多数门槛必须以包含自身的总节点数计算。
+
+### C++ 局部并发示例：单轮回复收集
+
+下面是可编译的局部模型，而不是共识实现。互斥锁保护共享投票状态；带谓词的条件变量等待处理虚假唤醒与超时，RPC 模拟在线程间并发执行，退出前 join 保证引用有效。超时仅停止等待，不能取消正在运行的 RPC；示例线程立即返回，真实系统需要有界 RPC、取消与线程生命周期管理。
+
 ```cpp
-// 选举超时逻辑（C++ + condition_variable）
-void Node::runElectionTimer() {
-    auto timeout = randomDuration(150ms, 300ms);  // 随机超时
-    unique_lock lock(mtx_);
-    if (cv_.wait_for(lock, timeout) == cv_status::timeout) {
-        startElection();  // 超时 -> 发起选举
-    }
-    // 收到 Leader 心跳 -> cv_ 被 notify -> 重置定时器
-}
+// C++17: g++ -std=c++17 -pthread -O2 demo.cpp && ./a.out
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <thread>
+#include <vector>
+using namespace std::chrono_literals;
 
-void Node::startElection() {
-    currentTerm_++;
-    role_ = CANDIDATE;
-    votedFor_ = id_;  // 投自己
-
-    std::atomic<int> votes{1};
-    for (auto& peer : peers_) {
-        std::thread([this, peer, term = currentTerm_, &votes] {
-            if (requestVote(peer, term) && votes.fetch_add(1) + 1 > peers_.size() / 2)
-                becomeLeaderIfCurrentTerm(term);
-        }).detach(); // 教学示意：生产实现需托管线程、取消与 RPC 超时
+// 仅演示一轮本地投票收集；不实现 Raft RPC、任期持久化或选举。
+struct Round {
+    std::mutex mu;
+    std::condition_variable cv;
+    const int total;
+    int votes = 1; // 自己的一票
+    bool cancelled = false;
+    std::vector<bool> seen;
+    explicit Round(int n) : total(n), seen(n, false) { seen[0] = true; }
+    void reply(int peer, bool granted) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (cancelled || peer <= 0 || peer >= total || seen[peer]) return;
+        seen[peer] = true;
+        if (granted) ++votes;
+        cv.notify_all();
     }
+    void cancel() {
+        std::lock_guard<std::mutex> lock(mu);
+        cancelled = true;
+        cv.notify_all();
+    }
+    bool wait_until(std::chrono::steady_clock::time_point deadline) {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait_until(lock, deadline, [&] { return cancelled || votes > total / 2; });
+        return !cancelled && votes > total / 2;
+    }
+};
+int main() {
+    {
+        Round r(5);
+        std::vector<std::thread> workers;
+        for (int id = 1; id < 5; ++id)
+            workers.emplace_back([&r, id] { r.reply(id, id <= 2); });
+        bool won = r.wait_until(std::chrono::steady_clock::now() + 1s);
+        for (auto& t : workers) t.join(); // r 存活至所有线程结束
+        assert(won && r.votes == 3);
+    }
+    {
+        Round r(5); // 反例：自身 + 同一节点重复回复 != 多数
+        std::thread worker([&] { r.reply(1, true); r.reply(1, true); });
+        worker.join();
+        assert(!r.wait_until(std::chrono::steady_clock::now() + 10ms));
+        assert(r.votes == 2);
+    }
+    {
+        Round r(3);
+        std::thread worker([&] { r.cancel(); });
+        assert(!r.wait_until(std::chrono::steady_clock::now() + 1s));
+        worker.join();
+    }
+    std::cout << "majority=3/5 duplicate=2/5 timeout cancel=ok\n";
 }
 ```
+
+`wait_until` 使用固定截止时间；真实选举计时器遇合法事件应在锁内更新截止时间并通知等待者、重新计算。每次回复需在锁内验证当前任期与候选者角色、去重，更高任期需持久化并退位；这里均未实现，也不模拟网络或日志。`cancel` 只演示本地唤醒，不是完整协议取消。
 
 ## 随机超时时间
 
@@ -105,7 +161,7 @@ void Node::startElection() {
 
 ## 选举限制
 
-**只有拥有全部已提交日志的节点才能当选 Leader：**
+**合法当选 Leader 必须包含所有已提交日志；判断投票时检查的是候选者末项与投票者末项：**
 
 ```
 Candidate 的 RequestVote 中带上自己最后一条日志的 (term, index)
@@ -123,7 +179,7 @@ Follower 投票前比较：
 > | 选举超时时间 | 随机区间以降低 split vote；具体数值由网络与实现配置决定 |
 > | 成为 Leader 条件 | 获得半数以上投票 |
 > | 任期作用 | 逻辑时钟，防止过期 Leader 发出指令 |
-> | 日志完整性限制 | 只有日志最新的节点才能当选 Leader |
+> | 日志完整性限制 | 候选者日志至少与其投票多数中每个投票者一样新 |
 > | 新 Leader 第一件事 | 发送心跳（空 AppendEntries）确立权威 |
 >
 
@@ -187,7 +243,7 @@ Client               Leader              Follower 1          Follower 2
 **关键点：**
 1. Leader 收到客户端请求，先将日志追加到自己的日志
 2. 并行向所有 Follower 发送 AppendEntries RPC
-3. 日志写入多数节点（半数以上）后即视为已提交（committed）
+3. 当前任期的条目持久化于多数节点且满足提交规则后可直接提交，之前任期条目可随前缀间接提交
 4. Leader 应用到状态机后回复客户端
 5. 后续的心跳/AppendEntries 会携带最新 commitIndex 通知 Follower 提交
 
@@ -217,7 +273,7 @@ AppendEntries RPC 携带 prevLogIndex 和 prevLogTerm
           S3    1 1 1 2
 
 Leader S1 崩溃后：
-S3 可能被选为 Leader（日志 1 1 1 2 —— 可能覆盖 S2 未提交的条目）
+S3 不能获得 S2 的票：S2 的最后日志任期更高；若 S1 故障，S3 无法获得多数票
 
 Raft 规则：Leader 强制覆写 Follower 中与自己不一致的日志条目
 在 Raft 的协议与持久化假设成立时，冲突修复只覆盖未提交条目；已提交条目不会被后续合法日志覆盖
@@ -230,7 +286,8 @@ Raft 规则：Leader 强制覆写 Follower 中与自己不一致的日志条目
 
 快照包含：
 - 当前状态机状态（如 KV 数据库的全部键值）
-- 最后一条已提交日志的 index 和 term
+- 快照状态机实际包含的最后一条已应用日志的 index 和 term（lastIncludedIndex/Term，不能用尚未应用的 commitIndex 替代）
+- 截至该位置生效、恢复所需的集群配置；具体存储与恢复依实现而定
 
      ┌───────────────────────────────┐
      │          Snapshot             │
@@ -244,7 +301,7 @@ Raft 规则：Leader 强制覆写 Follower 中与自己不一致的日志条目
 > [!example]- 题型索引
 > | 题型 | 要点 |
 > |------|------|
-> | 日志何时算提交 | 写入多数节点（过半）即提交 |
+> | 日志何时算提交 | 当前任期条目满足多数持久化可直接提交，旧任期条目由之后提交的前缀间接提交 |
 > | 日志匹配特性 | 相同 index/term 则内容和之前日志完全一致 |
 > | Leader 覆写 | Leader 可以强制覆写 Follower 的不一致日志（未提交的） |
 > | 什么是快照 | 状态机状态的"照片"，用于截断日志 |
@@ -252,7 +309,7 @@ Raft 规则：Leader 强制覆写 Follower 中与自己不一致的日志条目
 >
 
 > [!tip]- **工程要点**
-> Raft 写性能受限于多数派中最慢的节点。生产环境通常 3-5 节点，3 节点允许 1 故障，5 节点允许 2 故障。磁盘 I/O 是 Raft 的主要瓶颈——建议 SSD。批量写入可大幅提升吞吐（如 etcd 的 txn 合并多个操作）。
+> Raft 提交延迟通常受形成多数确认所需的响应及本地持久化制约；不必等待所有副本。生产环境通常 3-5 节点，3 节点允许 1 故障，5 节点允许 2 故障。磁盘 I/O 是 Raft 的主要瓶颈——建议 SSD。批量写入可大幅提升吞吐（如 etcd 的 txn 合并多个操作）。
 
 >
 >
@@ -285,7 +342,7 @@ Raft 保证以下安全性：
 - 候选者需要获得多数票才能成为 Leader
 - 多数派之间必有交集
 - 投票时检查候选者日志是否至少和自己一样新
-=> 当选 Leader 一定包含全部已提交日志
+- 结合日志匹配及当前任期提交规则，通过归纳得到 Leader Completeness
 ```
 
 ### 3. State Machine Safety（状态机安全）
@@ -326,13 +383,15 @@ Raft 成员变更的最大挑战——**不能直接从旧配置直接切换到�
   - 联合配置条目提交需要 Cold 多数 AND Cnew 多数
 
 阶段 2：完全切换到 Cnew
-  - Leader 提交 Cnew，所有节点使用新配置
+  - Leader 追加并按相应规则提交 Cnew；各节点何时采用配置取决于协议实现
+  - 论文模型在节点将配置条目加入本地日志时即使用最新配置，未提交也可能生效；
+    不代表提交时所有节点已收到或同时切换。被覆盖的配置按协议回退。
 
-单节点变更（etcd 使用，简化方案）：
+单节点变更（部分 etcd 版本/接口支持的方案；另有联合共识，须核对版本和 API）：
   一次只增删一个节点 → 新旧多数派必有交集
   3→4 扩容：A,B,C → A,B,C,D
   任一旧多数派与任一新多数派都存在交集；这不是只展示一对多数派的例子就能证明的
-  逐个添加，无需联合共识
+  单节点变更仍需协议限制并发变更及配置生效时机，不能仅凭集合交集保证安全
 ```
 
 ## 节点恢复
@@ -355,7 +414,7 @@ Raft 节点需要持久化的状态：
 | currentTerm | 当前任期（重启后避免重复投票） |
 | votedFor | 当前任期投给了谁 |
 | log[] | 日志条目（未提交的也要持久化） |
-| lastApplied | 最后应用到状态机的日志 |
+| lastApplied | 最后应用位置；是否持久化取决于状态机和恢复设计 |
 | snapshot | 最新的快照 |
 
 > [!example]- 题型索引
@@ -369,7 +428,7 @@ Raft 节点需要持久化的状态：
 >
 
 > [!tip]- **工程要点**
-> etcd 使用单节点变更简化了成员变更。生产环境 Raft 集群通常为 3 或 5 节点。3 节点允许 1 故障，5 节点允许 2 故障。偶数节点（4/6）没有优势（多数派为 3/4 或 4/6，故障容限相同但多了节点）。
+> etcd 的成员变更方式和配置生效点依版本、API 和实现而定；不要混用论文与产品语义。生产环境 Raft 集群通常为 3 或 5 节点。3 节点允许 1 故障，5 节点允许 2 故障。偶数节点（4/6）没有优势（多数派为 3/4 或 4/6，故障容限相同但多了节点）。
 
 >
 
@@ -388,3 +447,11 @@ Raft 领导者收到写请求后，什么时候可以认为日志已提交？
 
 > [!note]- 参考答案
 > 当前任期日志在多数节点持久化并满足提交规则后可提交；领导者再应用状态机并传播提交索引，单节点写入不等于集群提交。
+
+## 具体推演：多数副本上存在不等于旧任期条目可直接提交
+
+三节点 A、B、C，A 在 term 1 将 index 1 的 x 复制到 B，随后失联；假设此前没有完成提交。B 在 term 2 获 A 或 C 的多数投票成为 leader；它不能仅凭 x 已在 A、B 上就按当前任期规则直接宣称 x 已提交。B 追加 term 2 的空操作或业务条目到多数并提交后，其前缀中的 x 也随之间接提交。若 A 在失联前已经完成提交，即使响应丢失，合法新 leader 也必须包含 x。客户端超时并不能判断提交结果，需要请求 ID 和应用层去重。
+
+**安全依赖：** 投票时先比较最后日志任期再比较索引，且同任期最多投一票；持久化任期、投票和日志后才能回复相关 RPC。选举安全和 leader 完整性还依赖日志匹配与当前任期提交规则，不是“多数交集”一句话即可证明。`lastApplied` 是否持久化取决于状态机恢复方案；持久化状态机通常需要与应用进度一致地恢复，不能机械照搬字段表。安全读需读屏障或满足严格时钟假设的租约等协议；仅认为自己是 leader 不够，隔离的旧 leader 可能仍以为自己在位。
+
+**自测：** 5 节点写入仅 2 份时未达多数；3 份且该条属于 leader 当前任期、已按协议持久化，才可直接推进提交。稳定领导者、多数节点可通信及合理超时是活性的前提，网络永久分区时安全不意味着必定完成。

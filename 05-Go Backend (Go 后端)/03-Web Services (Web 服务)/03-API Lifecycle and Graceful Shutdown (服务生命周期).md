@@ -70,6 +70,17 @@ srv := &http.Server{
 
 官方依据：[net/http Server.Shutdown](https://pkg.go.dev/net/http#Server.Shutdown)。
 
+# 排空时序示例
+
+假设请求 A 已开始并需访问数据库，收到 SIGTERM 后先将 readiness 设为 false，给负载均衡器实际摘流的时间，再停止监听并调用 `Shutdown`。A 若在预算内完成即可正常返回；预算耗尽则 `Shutdown` 返回 context 错误，不保证 A 自动停止。应用可按策略调用 `Close` 强制关闭普通连接并记录丢失工作，后台任务及 hijacked 连接仍需独立管理。最后等不再使用数据库的 worker 退出，才关闭数据库。
+
+需要区分 listener 关闭与新工作彻底停止：已有 keep-alive 连接、代理摘流延迟以及应用内部队列均要纳入演练；不能仅看 readiness 标志就宣称没有新请求。代码片段省略 readiness 和 worker 管理，不能直接当完整生产关闭实现。
+
+## 自测：为何不复用已取消的信号 context？
+
+> [!note]- 答案
+> 信号 context 已经 Done；用它派生 shutdown context 会立即取消等待，失去排空预算。应从未取消的 context 派生限时预算，并协调平台终止期限。
+
 # 考察题目
 
 ## 1. 动手题

@@ -62,7 +62,7 @@ if (pid < 0) {
 
 ### Copy-On-Write（COW，写时拷贝）
 
-fork 之后，父子进程**共享同一份物理内存页**，并不立即复制。只有当某方尝试**写入**时，才触发缺页中断，内核将该页复制一份。
+fork 后，普通私有内存页通常采用写时复制：先共享物理页，写入触发页故障，内核按需复制或在可安全独占时复用。共享映射仍按其共享语义工作；页表等元数据也有开销。
 
 ```
 fork 后：
@@ -114,7 +114,7 @@ if (pid == 0) {
 
 ## wait / waitpid
 
-父进程必须调用 `wait` 来回收子进程资源，否则子进程变成**僵尸进程**：
+通常父进程需调用 `wait` 回收退出状态，否则子进程暂成**僵尸进程**；显式忽略 SIGCHLD 或设置 SA_NOCLDWAIT 等情况可自动回收：
 
 ```c
 #include <sys/wait.h>
@@ -129,13 +129,13 @@ pid_t waitpid(pid_t pid, int *status, int opts);  // 等待指定子进程
 int status;
 pid_t child = waitpid(pid, &status, 0);
 
-if (WIFEXITED(status))                       // 正常退出
+if (child > 0 && WIFEXITED(status))          // wait 成功且正常退出
     printf("exit code: %d\n", WEXITSTATUS(status));
 
-if (WIFSIGNALED(status))                     // 被信号杀死
+if (child > 0 && WIFSIGNALED(status))        // wait 成功且被信号杀死
     printf("signal: %d\n", WTERMSIG(status));
 
-if (WIFSTOPPED(status))                      // 被暂停
+if (child > 0 && WIFSTOPPED(status))         // wait 成功且报告停止（通常需 WUNTRACED）
     printf("stop signal: %d\n", WSTOPSIG(status));
 ```
 
@@ -226,7 +226,7 @@ while (1) sleep(1);
 
 ```c
 // 方法一：父进程正确调用 wait/waitpid
-waitpid(-1, NULL, WNOHANG);   // 非阻塞回收所有已退出子进程
+while (waitpid(-1, NULL, WNOHANG) > 0) {}  // 循环回收当前已退出子进程
 
 // 方法二：忽略 SIGCHLD 信号（让内核自动回收）
 signal(SIGCHLD, SIG_IGN);
@@ -240,10 +240,10 @@ signal(SIGCHLD, sigchld_handler);
 
 ## 孤儿进程（Orphan）
 
-父进程先于子进程退出，子进程成为孤儿，被 **init 进程（PID=1，现代系统为 systemd）** 收养。
+父进程先退出时子进程成为孤儿，由最近的子收养者（subreaper）或其 PID 命名空间的 init 收养；PID 1 不一定是 systemd。
 
-- 孤儿进程由 init 负责 wait 回收，**不会产生僵尸**，相对无害
-- 守护进程（Daemon）本质上就是主动制造的孤儿进程
+- 孤儿进程退出后仍需收养者 wait；收养者未及时回收时也可能暂成僵尸。
+- 传统守护进程常用双重 fork 脱离终端；现代服务管理器通常直接管理前台进程，不必制造孤儿。
 
 **守护进程化的标准步骤：**
 
@@ -272,9 +272,9 @@ close(STDERR_FILENO);
 
 |机制|数据方向|有无名字|跨主机|特点|
 |---|---|---|---|---|
-|匿名管道 pipe|单向|无|❌|只能用于有亲缘关系的进程|
+|匿名管道 pipe|单向|无|❌|通过继承或传递文件描述符连接进程|
 |命名管道 FIFO|单向|有|❌|任意进程可用，以路径标识|
-|共享内存 mmap|双向|可有|❌|最快，需自行同步|
+|共享内存 mmap|双向|可有|❌|减少数据复制，需自行同步；性能依工作负载|
 |消息队列|双向|有|❌|有结构，按消息读取|
 |信号量|—|有|❌|同步原语，不传数据|
 |Socket|双向|有|✅|最通用，可跨主机|
@@ -308,7 +308,7 @@ if (pid == 0) {
 ```
 
 - 管道容量由内核、页大小、系统限制和每条管道配置共同决定；不要把某个常见默认值（如常见配置下的 64 KiB）当成所有系统的固定值。缓冲区写满时，阻塞写会等待空间，非阻塞写则可能返回 `EAGAIN`；写入量较大时还要检查是否发生 partial write。
-- 写端关闭后，读端 read() 返回 0（EOF）
+- 所有写端引用关闭且缓冲数据读完后，读端 read() 返回 0（EOF）。
 - Shell 的 `|` 管道就是用 pipe 实现的
 
 ## 命名管道（FIFO）
@@ -326,7 +326,7 @@ char buf[10];
 read(fd, buf, sizeof(buf));
 ```
 
-- `open()` 时会阻塞，直到另一端也 open（读写端都就绪才能通信）
+- 默认阻塞模式下，只读/只写 open 通常等待另一端打开；非阻塞模式行为不同（如只写 open 无读端可报 ENXIO）。
 
 ## 共享内存（mmap）
 
@@ -360,6 +360,41 @@ void *addr = mmap(NULL, size, PROT_READ | PROT_WRITE,
 > 共享内存本身没有同步机制，必须配合**信号量或互斥锁**使用，防止并发读写冲突。
 
 **参考资料：** 下一步：[05-POSIX Thread Lifecycle (POSIX 线程生命周期)](<./05-POSIX Thread Lifecycle (POSIX 线程生命周期).md>)
+
+# 可实测：EOF 依赖所有写端关闭
+
+下面用 Python 3 的真实匿名管道和 fork；每个进程关闭不使用的端点，父进程读到 EOF 后回收子进程。不依赖进程调度顺序。
+
+```python
+import os
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(r)
+    os.write(w, b'hello')
+    os.close(w)
+    os._exit(0)
+os.close(w)
+chunks = []
+while True:
+    data = os.read(r, 1024)
+    if not data:
+        break
+    chunks.append(data)
+os.close(r)
+_, status = os.waitpid(pid, 0)
+print(b''.join(chunks).decode())
+print('exit=', os.waitstatus_to_exitcode(status), sep='')
+```
+
+预期 `hello` 和 `exit=0`。反例：若父进程漏掉 `os.close(w)`，读完 hello 后仍有写端引用，下一次阻塞读不会得到 EOF；应在受控超时中实验，不要在生产进程试。pipe 是字节流，单次 read 不保证取得一条完整消息；多写者不交错的保证受 `PIPE_BUF` 和写入方式约束，而非等于管道容量。
+
+## 自测：共享文件偏移
+
+fork 后父子继承同一个已打开的普通文件描述符；一方读取后，另一方的偏移如何？
+
+> [!note]- 答案
+> 描述符表是各自的，但对应同一个 open file description，因此通常共享文件偏移和状态标志；各自独立 open 才会建立独立的 open file description。并发操作的顺序不能靠 fork 返回顺序推断。
 
 # 考察题目
 

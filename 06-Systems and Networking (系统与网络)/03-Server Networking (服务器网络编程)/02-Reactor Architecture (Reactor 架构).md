@@ -190,10 +190,10 @@ I/O thread: check connection is still live and request ordering policy
 
 |特性|说明|
 |---|---|
-|accept 不成瓶颈|Main Reactor 专职 accept，不处理 I/O|
+|accept 可隔离|Main Reactor 专职 accept，但自身仍可能成为瓶颈|
 |I/O 充分并行|N 个 Sub Reactor 并行处理，充分利用多核|
 |减少连接状态锁|同一连接的可变状态归所属 loop，跨线程共享部分仍需同步|
-|线性扩展|Sub Reactor 数量通常 = CPU 核数|
+|扩展取决于测量|线程数与吞吐受负载、共享资源和硬件约束，不保证线性扩展|
 
 ## 与前两种模型的对比
 
@@ -214,7 +214,7 @@ Reactor 和 Proactor 的根本区别在于 **I/O 操作由谁来执行**：
 | 代表实现   | Linux epoll（配合非阻塞 socket） | Windows IOCP、Linux io_uring |
 | 编程复杂度  | 较低                        | 较高                          |
 
-> Linux 上 epoll 本质是 Reactor 模型。真正的 Proactor 在 Linux 上由 **io_uring**（内核 5.1+）实现，性能极高，是现代高性能服务器的新趋势。
+> epoll 提供就绪通知，常用于 Reactor；io_uring 提供提交与完成队列，可用于完成驱动设计，也支持其他操作。性能取决于负载与实现，必须实测。
 
 ## 实际框架对应
 
@@ -250,3 +250,15 @@ Reactor 为什么通常把 I/O 事件分发与业务计算分开？
 
 > [!note]- 参考答案
 > 事件循环应快速处理就绪、注册和连接状态，耗时业务会阻塞其他连接；需明确线程/队列边界、任务所有权和背压。
+
+## 可实测：连接代际与过期回调
+
+以下是完整 Python 3 小实验，保存为 `demo.py` 后运行 `python3 demo.py`。预期：当前结果接受，旧结果丢弃。这是状态机模型，不验证线程同步或实际 fd 分配。
+
+```python
+live = {7: 2}  # fd 7 已经被新连接复用
+def deliver(fd, generation):
+    return live.get(fd) == generation
+assert deliver(7, 2) and not deliver(7, 1)
+print("当前结果接受，旧结果丢弃")
+```

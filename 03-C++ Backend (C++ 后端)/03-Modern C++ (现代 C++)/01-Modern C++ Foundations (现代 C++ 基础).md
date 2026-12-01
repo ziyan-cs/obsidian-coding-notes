@@ -130,6 +130,32 @@ int main() {
 
 延伸：[02-Value Categories and Move (值类别与移动语义)](<./02-Value Categories and Move (值类别与移动语义).md>)。
 
+# 实战：推导出的副本与借用
+
+下面在 C++17 下运行：两次赋值分别影响副本和原对象，断言固定结果。把 `auto&` 改成 `auto`，最后一个断言应失败。
+
+```cpp
+#include <cassert>
+int main() {
+    int source = 3;
+    auto copy = source;
+    auto& alias = source;
+    copy = 4;
+    assert(source == 3);
+    alias = 5;
+    assert(source == 5 && copy == 4);
+}
+```
+
+`auto` 复制的是初始化表达式所代表的对象；若对象自身只是指针或视图，复制它仍然只是复制借用句柄，不会复制其底层数据。异步回调要另外验证底层对象的寿命。
+
+## 自测：先推导再运行
+
+将例子中的 `auto& alias` 改成 `auto alias`，最后断言怎样？
+
+> [!note]- 核对答案
+> 断言失败：alias 成为独立 int，修改它不再影响 source；source 保持 3。
+
 # 考察题目
 
 ## 1. 动手题
@@ -145,3 +171,5 @@ auto 和 Lambda 让代码更短，但可能隐藏什么语义？
 
 > [!note]- 参考答案
 > auto 推导可能去掉引用或 const，Lambda 捕获值/引用决定副本与生命周期；应检查推导类型、捕获对象寿命和接口返回契约。
+
+> 相关：[[02-C++ to Go Decision Notes (C++ 到 Go 迁移决策)]] · [[01-C++ Backend Interview Top 100 (C++ 后端面试高频 100 题)]]

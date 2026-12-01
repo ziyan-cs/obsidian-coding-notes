@@ -207,7 +207,7 @@ SELECT SQRT([数值]) FROM [表名];
 -- 获取当前日期时间
 SELECT CURRENT_DATE() FROM DUAL;      -- 当前日期（YYYY-MM-DD）
 SELECT CURRENT_TIME() FROM DUAL;      -- 当前时间（HH:MM:SS）
-SELECT NOW() / CURRENT_TIMESTAMP() FROM DUAL; -- 当前完整日期时间
+SELECT NOW(), CURRENT_TIMESTAMP() FROM DUAL; -- 当前完整日期时间
 
 -- 提取日期时间 / 年月日时分秒
 SELECT DATE([datetime]) FROM DUAL;    -- 提取日期（YYYY-MM-DD）
@@ -261,7 +261,7 @@ SELECT NULLIF([表达式1], [表达式2]) FROM [表名];
 -- UNION：合并结果集并去重
 SELECT [字段列表] FROM [表1] UNION SELECT [字段列表] FROM [表2];
 
--- UNION ALL：合并结果集不去重（推荐：性能更好）
+-- UNION ALL：合并结果集不去重；仅在保留重复符合业务语义时选择
 SELECT [字段列表] FROM [表1] UNION ALL SELECT [字段列表] FROM [表2];
 ```
 
@@ -305,7 +305,7 @@ SELECT * FROM 表1 WHERE 字段 > ANY (SELECT 字段 FROM 表2 WHERE 条件);
 SELECT * FROM 表1 WHERE 字段 > ALL (SELECT 字段 FROM 表2 WHERE 条件);
 
 -- 表子查询（临时表）：必须加别名
-SELECT * FROM (SELECT 字段, COUNT(*) FROM 表1 GROUP BY 分组) AS tmp WHERE cnt > 10;
+SELECT * FROM (SELECT 分组, COUNT(*) AS cnt FROM 表1 GROUP BY 分组) AS tmp WHERE cnt > 10;
 ```
 
 ## IN、EXISTS 与 JOIN 的选择
@@ -415,3 +415,31 @@ JOIN 后结果行数意外翻倍，最先检查什么？
 
 > [!note]- 参考答案
 > 检查连接键是否唯一、关联基数和过滤条件；聚合前先核对原始行集，NULL 与外连接条件也可能改变结果。
+
+> 相关：[[01-SQL Access and Transactions (SQL 访问与事务)]]
+
+# 可复现实验：外连接、计数与 NULL
+
+在隔离测试库执行以下完整示例；按 id 排序以固定展示顺序：
+
+```sql
+CREATE TABLE lab_customer (id INT PRIMARY KEY);
+CREATE TABLE lab_orders (id INT PRIMARY KEY, customer_id INT, status VARCHAR(10));
+INSERT INTO lab_customer VALUES (1), (2), (3);
+INSERT INTO lab_orders VALUES (10,1,'paid'),(11,1,'paid'),(12,2,'open'),(13,NULL,'paid');
+SELECT c.id, COUNT(o.id) AS paid_count
+FROM lab_customer c LEFT JOIN lab_orders o
+  ON o.customer_id=c.id AND o.status='paid'
+GROUP BY c.id ORDER BY c.id;
+```
+
+预期 `(1,2),(2,0),(3,0)`：右侧无匹配时产生一行 NULL，`COUNT(o.id)` 忽略 NULL；换成 `COUNT(*)` 则客户 2、3 各得到 1。反例把 `o.status='paid'` 移入 WHERE，将 NULL 补齐行过滤，仅剩 `(1,2)`。订单 13 没有客户，不会匹配任何左侧行。若又连接每订单多个明细，会乘法膨胀；先按订单聚合或明确使用 `COUNT(DISTINCT o.id)`，但后者不能修复被放大的其他求和。
+
+```sql
+SELECT 1 WHERE 1 NOT IN (2, NULL);
+SELECT 1 WHERE NOT EXISTS (SELECT 1 WHERE NULL = 1);
+```
+
+第一条无行，第二条返回 1：未知值使 `NOT IN` 条件非 TRUE。`NOT EXISTS` 需按业务明确外层 NULL 的处理。`FULL OUTER JOIN` 不是 MySQL 原生语法，可用 `LEFT JOIN` 加 `UNION ALL` 右侧反连接模拟；判断反连接应使用左表非空主键。`UNION ALL` 保留重复，仅在业务允许重复时选择；不保证一定更快。
+
+派生表速查中的 `COUNT(*)` 应命名 `AS cnt`，且 SELECT 的非聚合列应与 GROUP BY 一致。日期函数速查中 `/` 是除法：`NOW()` 与 `CURRENT_TIMESTAMP()` 应分别调用，不能用斜杠表示二选一。分页偏移从 0 开始；游标分页要唯一排序，并明确并发插入/更新下是否要求同一事务快照。

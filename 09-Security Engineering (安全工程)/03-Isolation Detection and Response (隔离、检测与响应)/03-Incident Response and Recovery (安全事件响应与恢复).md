@@ -37,7 +37,7 @@ tags: [topic/reliability, topic/security]
 
 恢复完成至少需要以下证据：攻击入口已关闭；泄漏凭据已撤销而非仅新增；持久化机制已清除；数据与备份通过校验；关键业务路径正常；检测能够识别同类行为；回退方案仍可用。
 
-若使用备份，需要确认恢复点早于污染时间，并验证 RPO/RTO。复制会同步逻辑删除或破坏，因此副本不是备份。
+若使用备份，应尽可能确认恢复点早于污染时间；污染时间未知时不能假定备份干净，须进一步验证并标记剩余风险。验证实际恢复点与恢复时间是否满足 RPO/RTO。复制会同步逻辑删除或破坏，因此副本不是备份。
 
 # 沟通与复盘
 
@@ -64,6 +64,28 @@ tags: [topic/reliability, topic/security]
 > [!info]- 关联笔记
 > 检测质量与事件证据统一见 [Security Detection and Incident Evidence (安全检测与事件证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/06-Security Detection and Incident Evidence (安全检测与事件证据).md>)；本篇聚焦确认事件后的隔离、根除、恢复与沟通。
 
+# 示例：凭据泄露后的判断
+
+虚构的构建账号凭据出现在公开仓库：暴露是事实，是否被使用及影响范围仍是未知。删除文件、添加新密钥或重新启动服务不等于旧凭据失效。
+
+- **并行止损和保全**：负责人按风险限制或撤销旧凭据；同时保全提交、访问和审计记录，登记来源、采集者、时间、校验值与保管交接。哈希有助发现变更，不能独立证明来源可信。
+- **确定范围**：核对凭据权限、依赖服务、账号、区域和第三方访问，记录查询和日志覆盖空白；无命中不等于无访问。协调替换凭据和服务验证。
+- **恢复**：检查持久化和制品，以可信来源重建、验证数据、分阶段恢复并观察。污染时间未知时，不能仅凭备份日期断言干净；记录剩余风险并准备回退。
+- **复盘**：秘密扫描、权限收缩、轮换演练分别指定负责人、期限与可观察验收；通知义务按适用法律和组织流程决定。
+
+以下仅是恢复门槛模型，值表示独立核验的证据；未知不能当作通过，也不能由此证明真实恢复安全。
+
+```python
+def ready(checks):
+    required = {"revoked", "entry_closed", "persistence_removed", "data_validated", "business_verified", "detection_verified", "rollback_ready"}
+    return all(checks.get(k) is True for k in required)
+checks = dict.fromkeys(["revoked", "entry_closed", "persistence_removed", "data_validated", "business_verified", "detection_verified", "rollback_ready"], True)
+assert ready(checks)
+assert not ready({**checks, "revoked": False})
+assert not ready({k: v for k, v in checks.items() if k != "data_validated"})
+print("recovery model: 3 checks passed")
+```
+
 # 考察题目
 
 ## 1. 动手题
@@ -71,7 +93,7 @@ tags: [topic/reliability, topic/security]
 模拟测试凭据泄露，按时间线执行撤销、范围确认、日志保全、修复与恢复验证。
 
 > [!note]- 验收要点
-> 先止损再修复，证据有来源与时间，恢复后旧凭据无效。
+> 优先控制正在发生的风险并尽可能并行保全证据，再修复；证据有来源与时间，恢复后旧凭据无效。
 
 ## 2. 机制追问
 

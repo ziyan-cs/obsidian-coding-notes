@@ -42,7 +42,7 @@ goroutine 栈可按需增长。逃逸分析决定对象是否需要比当前栈�
 
 | 现象 | 可能原因 | 需要的证据 |
 | --- | --- | --- |
-| goroutine 数持续增长 | 下游无超时、通道无人接收、ticker 未停止 | goroutine profile、创建栈、取消路径 |
+| goroutine 数持续增长 | 下游无超时、通道无人接收、循环未退出 | goroutine profile、创建栈、取消路径 |
 | CPU 高但吞吐不升 | 忙等、序列化、GC、锁自旋 | CPU profile、trace、runtime 指标 |
 | P99 周期性尖峰 | GC、批量任务、连接池等待 | trace 时间线、heap、依赖延迟 |
 | RSS 高于 Go heap | mmap、线程栈、CGO、页未归还 OS | runtime/metrics、进程内存映射 |
@@ -56,7 +56,7 @@ goroutine 栈可按需增长。逃逸分析决定对象是否需要比当前栈�
 调优前先区分：
 
 - `inuse_space`：当前仍存活或持有的堆对象；
-- `alloc_space`：一段时间内累计分配，用来发现高分配热点；
+- `alloc_space`：累计分配的采样估计，用来发现高分配热点；区间分配需比较两个采样；
 - RSS：进程实际驻留物理内存，还包含栈、代码、mmap 与运行时开销；
 - allocation rate：单位时间分配量，常比单次 heap 快照更能解释 GC 压力。
 
@@ -105,3 +105,36 @@ go tool pprof cpu.out
 
 > [!note]- 参考答案
 > 不能。需比较分配率、GC 暂停、CPU、调度与请求追踪；减少分配前先定位热点，区分相关性和因果。
+
+
+# 初学者诊断示例：从现象到证据
+
+假设请求量稳定但 goroutine 数持续增加：先采集多次 goroutine profile，检查是否大量阻塞在相同 channel 发送或下游调用栈；再结合请求超时、调用链和队列深度确认原因。仅凭数量上升不能断言泄漏：正常突发流量也会暂时增加 goroutine。修复后在相同负载下观察数量是否回落，并验证取消与关闭路径。
+
+heap profile 的 `inuse_space` 是采样估计，并非实时、精确的全部进程内存；`alloc_space` 是累计分配采样，要分析某段时间请比较两个采样或使用 delta profile。RSS 与其不可直接相减得出某个具体原因：指标口径和采样时刻不同。逃逸分析是编译器实现决策，不是语言对每个局部变量的堆栈位置保证；栈增长也不等于每次调用都创建 OS 线程。
+
+## 可运行的分配基准
+
+将下面保存为 `alloc_test.go`，在独立目录执行 `go mod init example.com/alloc`（已有模块则跳过）和 `go test -run '^$' -bench BenchmarkAllocation -benchmem`。全局 sink 让结果可观察，避免直接丢弃计算；具体分配数及时间依编译器、机器与负载变化，不设通用预期值。本例只演示基准，不声称能单独测出 GC 因果或尾延迟。
+
+```go
+package alloc
+
+import "testing"
+
+var sink []byte
+
+func BenchmarkAllocation(b *testing.B) {
+    for i := 0; i < b.N; i++ {
+        buf := make([]byte, 1024)
+        buf[0] = byte(i)
+        sink = buf
+    }
+}
+```
+
+## 自测与答案
+
+1. `GOMAXPROCS=2` 是否最多只能有两个 goroutine？> 答：不是；它限制同时执行 Go 代码的 P 数，不限制 goroutine 总数。
+2. `GOMEMLIMIT` 是容器 RSS 的硬上限吗？> 答：不是；它是 Go 运行时的软内存目标，不包含所有外部内存。
+3. `alloc_space` 高就一定泄漏吗？> 答：不一定；短命对象也会累计分配，应结合存活堆趋势、引用路径和负载判断。

@@ -275,6 +275,26 @@ auto owned = std::make_unique<int>(42);
 
 **参考资料：** 下一步：[02-Memory Layout and Allocation (内存布局与分配)](<./02-Memory Layout and Allocation (内存布局与分配).md>) · 标准草案：[指针算术](https://eel.is/c++draft/expr.add)、[dynamic_cast](https://eel.is/c++draft/expr.dynamic.cast)、[引用与引用折叠](https://eel.is/c++draft/dcl.ref)、[临时对象生命周期](https://eel.is/c++draft/class.temporary)、[const_cast](https://eel.is/c++draft/expr.const.cast)
 
+# 借用与临时对象
+
+引用能避免复制，但它并不持有对象。下面把借用限定在调用期间；若保存形参地址，绑定到引用形参的临时字符串会在包含调用的完整表达式结束时销毁。局部引用直接绑定临时量可延长生命周期，但经函数返回引用不会再次延长。
+
+```cpp
+#include <iostream>
+#include <string>
+std::size_t length(const std::string& s) { return s.size(); }
+int main() { std::cout << length(std::string{"abc"}) << '\n'; }
+```
+
+输出 `3`。把 `length` 改为保存 `&s` 的函数后，在调用后的语句中解引用会悬垂；不要运行该错误版本。
+
+## 验证与追问
+
+为什么函数形参不能使临时字符串活到下一条语句？
+
+> [!note]- 参考答案
+> 临时量绑定引用形参时存活到包含调用的完整表达式结束；保存地址并不延长寿命。
+
 # 考察题目
 
 ## 1. 动手题
@@ -290,3 +310,41 @@ auto owned = std::make_unique<int>(42);
 
 > [!note]- 参考答案
 > 局部对象在函数返回时生命周期结束，引用悬垂；指针可为空且可重新指向，引用通常绑定已有对象，二者都不自动延长普通局部对象寿命。
+
+## 3. 预测题
+
+```cpp
+struct Base { virtual ~Base() = default; };
+struct Other {};
+
+Base b;
+Base* pb = &b;
+Other* po = static_cast<Other*>(pb);     // A
+Other* po2 = dynamic_cast<Other*>(pb);   // B
+
+const int x = 42;
+const int* p = &x;
+int* q = p;                              // C
+```
+
+先写下哪些行是**编译期**报错、哪些是运行期得到 `nullptr`、哪些后果未定义。
+
+> [!note]- 判分锚
+> A 编译失败：无关类指针不能直接这样 `static_cast`；B 编译通过，源类型多态，运行时交叉转换失败得到 `nullptr`；C 编译失败：丢弃 const。若确有合法的基类到派生类 `static_cast`，它不做运行时检查，错误动态类型可能导致未定义行为。
+
+## 4. 迁移题
+
+把一个“看起来安全”的转换搬到真实接口：
+
+```cpp
+void handle(Base* p) {
+    Derived* d = static_cast<Derived*>(p);   // 调用方保证
+    d->derivedMethod();
+}
+```
+
+1. 什么情况下这段代码会静默出错，而不是崩溃？
+2. 换成 `dynamic_cast` 后，代价是什么，什么时候值得付？
+
+> [!note]- 判分锚
+> 传入非目标派生对象时下行转换会导致未定义行为，可能静默出错也可能崩溃，不能保证指针值或调用结果合法。`dynamic_cast` 可能产生运行时类型检查及 RTTI 开销，具体实现和优化依平台而异；类型来源不确定且需安全检查时权衡测量。

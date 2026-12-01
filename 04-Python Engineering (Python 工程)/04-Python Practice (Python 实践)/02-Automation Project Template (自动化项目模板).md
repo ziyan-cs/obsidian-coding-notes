@@ -69,6 +69,62 @@ CLI -> application service -> domain functions
 
 每个项目都需有至少一条正常路径、一条边界路径和一条失败路径的自动化证据；`dry-run` 只在操作可能产生副作用时要求，不必机械加给纯只读工具。项目完成标准以本模块的《Python 工程标准与自测》为准，当前进度统一由 Hub 管理。
 
+# 最小可运行切片：先计划，再执行
+
+下例把指定目录下的 `.txt` 文件名统一转成小写；传入的路径必须是用户明确授权的目录，工具不会递归。`plan` 只计算并拒绝冲突，`apply` 才改名；`dry_run=True` 只返回计划。对同一输入重跑时目标已满足，计划为空，这才是此工具的幂等契约。示例只在临时目录运行：
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def plan(root: Path) -> list[tuple[Path, Path]]:
+    moves = []
+    targets = set()
+    for source in sorted(root.iterdir()):
+        if not source.is_file() or source.suffix.lower() != ".txt":
+            continue
+        target = source.with_name(source.name.lower())
+        if target == source:
+            continue
+        if target.exists() or target in targets:
+            raise FileExistsError(f"target already exists: {target.name}")
+        targets.add(target)
+        moves.append((source, target))
+    return moves
+
+
+def apply(moves: list[tuple[Path, Path]], *, dry_run: bool) -> list[str]:
+    descriptions = [f"{src.name} -> {dst.name}" for src, dst in moves]
+    if not dry_run:
+        for src, dst in moves:
+            if dst.exists():
+                raise FileExistsError(f"target already exists: {dst.name}")
+            src.rename(dst)
+    return descriptions
+
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "Report.TXT").write_text("example", encoding="utf-8")
+    moves = plan(root)
+    assert apply(moves, dry_run=True) == ["Report.TXT -> report.txt"]
+    assert (root / "Report.TXT").exists()
+    apply(moves, dry_run=False)
+    assert (root / "report.txt").read_text(encoding="utf-8") == "example"
+    assert plan(root) == []
+    (root / "REPORT.TXT").write_text("other", encoding="utf-8")
+    try:
+        plan(root)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("conflict was accepted")
+print("dry-run, execution, rerun and conflict passed")
+```
+
+计划与执行之间可能有其他进程改动目录：先检查再 `rename` 仍存在竞态，某些系统的 rename 可能覆盖目标；此示例只适用于无并发修改、区分大小写的受控临时目录，不能作为生产级防覆盖实现。执行到一半失败也不会自动回滚，生产工具需要适合平台的无覆盖原子操作、明确的中断清单与恢复方案，并评估符号链接、大小写不敏感文件系统和权限失败。dry-run 不保证随后真正执行一定成功。
+
 # 考察题目
 
 ## 1. 动手题

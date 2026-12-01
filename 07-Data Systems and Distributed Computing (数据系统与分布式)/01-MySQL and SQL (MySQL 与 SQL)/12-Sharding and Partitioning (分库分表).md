@@ -104,7 +104,7 @@ Map<Long, User> userMap = userDb.query("SELECT * FROM user_0 WHERE id IN ?", use
 **2. 全局排序 + 分页：**
 ```sql
 -- 跨 16 个分片取第 5 页
--- 每个分片查 20 条 → 应用层合并排序 → 取第 5 页
+-- 每个分片最多查前 100 条 → 应用层合并排序 → 取第 5 页
 -- 弊端：越往后需要取的条数越多（深分页问题放大）
 
 -- 方案：使用"二次查询"或禁止深分页
@@ -118,14 +118,14 @@ Map<Long, User> userMap = userDb.query("SELECT * FROM user_0 WHERE id IN ?", use
   如果 T1 成功、T2 失败 → 数据不一致
 
 方案：
-  - 两阶段提交（XA）：强一致但性能差
+  - 两阶段提交（XA）：在参与者及协调器正确实现并恢复的前提下提供原子提交；需处理阻塞和性能成本
   - TCC（Try-Confirm-Cancel）：业务侵入性强
   - 最终一致性 + 补偿机制（实际工程中最常用）
 ```
 
 **4. 全局主键（ID）：**
 ```sql
--- 分片后不能用自增主键（会重复）
+-- 独立自增可能重复；可协调分配不重叠区间或使用全局 ID
 -- 方案：
 --   Snowflake（雪花算法）：64 位 = 1bit符号 + 41bit时间戳 + 10bit机器ID + 12bit序列号
 --   Redis Incr：利用 Redis 自增生成 ID
@@ -136,11 +136,11 @@ Map<Long, User> userMap = userDb.query("SELECT * FROM user_0 WHERE id IN ?", use
 
 ```sql
 -- MySQL 分区表（与分库分表不同）
-CREATE TABLE order (
+CREATE TABLE `order` (
     id BIGINT,
     user_id INT,
     amount DECIMAL(10,2),
-    create_time DATETIME
+    create_time DATETIME NOT NULL
 ) PARTITION BY RANGE (YEAR(create_time)) (
     PARTITION p2022 VALUES LESS THAN (2023),
     PARTITION p2023 VALUES LESS THAN (2024),
@@ -148,8 +148,8 @@ CREATE TABLE order (
 );
 
 -- 分区 VS 分片的区别：
---   分区：对应用透明，底层是同一台机器的不同文件
---   分片：应用感知，分布在不同的机器上
+--   分区：同一 MySQL 实例管理的逻辑分区；物理布局由引擎和配置决定
+--   分片：可由应用或中间件路由，可跨实例，不必然跨机器
 ```
 
 > [!tip]- **工程要点**：**不要以固定数据量阈值触发分库分表。** 先通过索引、查询模型、归档/分区、读写架构和容量规划解决已测到的瓶颈。真正分片前必须验证分片键覆盖主查询、倾斜处理、扩容迁移、全局 ID、跨分片事务与运维恢复；中间件只是实现选项，不替代这些设计。
@@ -161,6 +161,22 @@ CREATE TABLE order (
 >
 
 **参考资料：** 下一步：[13-MySQL and Redis Caching (MySQL 与 Redis 缓存)](<./13-MySQL and Redis Caching (MySQL 与 Redis 缓存).md>)
+
+# 全局分页与迁移的具体边界
+
+若每页 20 条，取第 5 页的精确 offset 分页，需要各分片按相同全序最多返回前 100 条，再全局归并取第 81–100 条；每片只取 20 条可能漏掉某片的第 21 至 100 条。使用 `(created_at, id)` 等全局唯一平局打破键的游标可避免深 offset，但跨分片并发变更仍需定义快照与重复/漏读语义。
+
+扩容不能只把 `key % 16` 改成 `key % 32`：先建立版本化路由和迁移清单，快照复制并持续追增量，校验数据和位点，短暂切换路由，并规划失败回滚及旧副本保留期限；双写需要处理部分失败、顺序与幂等。哈希均匀也无法解决单个热租户。全局 ID 可用协调的号段、雪花或配置互不重叠的自增区间；每种都有可用性、时钟或运维条件。
+
+下面是 **Python 模拟**：反例中一个分片包揽前 100 条，逐片只取 20 条得到错误的第五页：
+
+```python
+shards = [list(range(1, 101)), list(range(101, 201))]
+wrong = sorted(x for shard in shards for x in shard[:20])[80:100]
+correct = sorted(x for shard in shards for x in shard[:100])[80:100]
+assert wrong == [] and correct == list(range(81, 101))
+print('per-shard 20:', wrong, '; correct:', correct)
+```
 
 # 考察题目
 

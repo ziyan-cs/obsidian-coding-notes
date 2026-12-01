@@ -27,8 +27,9 @@ tags: [topic/observability, topic/security]
 # 响应过程
 
 ~~~text
-detect -> triage -> contain -> preserve evidence
+detect -> triage -> contain / preserve evidence
        -> eradicate -> recover -> verify -> learn
+# 止损与保全可并行，顺序视风险调整
 ~~~
 
 控制措施可能包括撤销凭据、隔离工作负载、阻断流量或回滚版本。操作必须记录时间线和负责人；不要在保留证据前随意清理现场。
@@ -50,6 +51,31 @@ detect -> triage -> contain -> preserve evidence
 > [!info]- 关联笔记
 > 威胁驱动检测、日志语义与证据保全统一见 [Security Detection and Incident Evidence (安全检测与事件证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/06-Security Detection and Incident Evidence (安全检测与事件证据).md>)；本篇聚焦安全事件源、规则运营和响应联动。
 
+# 从事件到调查：规则示例
+
+事件是行为记录，规则从事件推导线索，告警是调查任务，三者都不等于已确认攻击。记录事件时间和采集时间，考虑时钟偏差、乱序、重放和漏报；服务端认证的身份比客户端自报更可信，但被攻陷的服务也可能伪造记录。
+
+下例是纯本地模型，仅对调用者已按**同一已验证主体、同一时间窗口**分组的事件计数，阈值 2 只用于教学。它不切分窗口，也不处理迟到或事件 ID 重放；缺失目标租户不能解释成安全。
+
+```python
+def suspicious(events):
+    tenants = set()
+    for e in events:
+        if e.get("action") == "order.read" and e.get("result") == "deny":
+            if not e.get("target_tenant"):
+                return "incomplete"
+            tenants.add(e["target_tenant"])
+    return "investigate" if len(tenants) >= 2 else "no_alert"
+def event(tenant):
+    return {"action": "order.read", "result": "deny", "target_tenant": tenant}
+assert suspicious([event("A"), event("B")]) == "investigate"
+assert suspicious([event("A"), event("A")]) == "no_alert"
+assert suspicious([event(None)]) == "incomplete"
+print("detection model: 3 checks passed")
+```
+
+`incomplete` 应触发数据质量处置。实际规则还要处理缺失 actor、采集停止、正常跨租户管理、迟到及重放，并用正常高峰和异常样本检验误报漏报。日志编码器须正确转义不可信输入并限制长度；日志自身也需要读写、传输、保留和删除权限边界。参见 [OWASP Logging Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)。
+
 # 考察题目
 
 ## 1. 动手题
@@ -65,3 +91,5 @@ detect -> triage -> contain -> preserve evidence
 
 > [!note]- 参考答案
 > 可能泄露敏感数据并产生噪声；应记录身份、动作、资源、结果和关联标识，基于威胁场景设计检测并验证误报与漏报。
+
+> 相关：[[06-Security Detection and Incident Evidence (安全检测与事件证据)]] · [[02-Type Hints Logging and Linting (类型日志与静态检查)]]

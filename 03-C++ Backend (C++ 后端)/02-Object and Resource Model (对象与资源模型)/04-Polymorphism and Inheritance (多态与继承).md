@@ -121,7 +121,7 @@ class Leaf final : public Derived { };  // 禁止继承 Leaf
 ```cpp
 #include <iostream>
 
-// 一个最小可编译的多态示例；动态分派是语言语义，vtable 只是常见实现方式。
+// 一个多态示例片段（调用语句应放入函数体）；动态分派是语言语义，vtable 只是常见实现方式。
 struct Animal {
     virtual ~Animal() = default;
     virtual void speak() const { std::cout << "Animal\n"; }
@@ -139,8 +139,8 @@ void makeSpeak(Animal* a) {
 
 Dog d;
 Cat c;
-makeSpeak(&d);   // Derived::speak via VTable
-makeSpeak(&c);   // Derived::speak via VTable
+makeSpeak(&d);   // 动态分派到 Dog::speak；虚表只是可能的实现
+makeSpeak(&c);   // 动态分派到 Cat::speak；虚表只是可能的实现
 ```
 
 ## 切片问题（Object Slicing）
@@ -287,6 +287,29 @@ Diamond Virtual Inheritance Layout:
               Only one copy of Base sub-object
               (location depends on implementation)
 ```
+
+# 动态类型与切片实验
+
+同一派生对象通过基类引用调用虚函数时，选择最终覆盖者；复制为基类值后，新的基类对象不含派生部分。示例不依赖虚表布局。
+
+```cpp
+#include <iostream>
+struct Base { virtual ~Base() = default; virtual int id() const { return 1; } };
+struct Derived : Base { int id() const override { return 2; } };
+int main() {
+    Derived d; Base& ref = d; Base value = d;
+    std::cout << ref.id() << ' ' << value.id() << '\n';
+}
+```
+
+输出 `2 1`。引用仍借用原对象，不能超过该对象的生命周期；若通过基类指针拥有并删除派生对象，应设计虚析构。
+
+## 验证与追问
+
+把 `Base value = d` 换成 `Base& value = d` 后第二个数是多少？为什么？
+
+> [!note]- 参考答案
+> 为 `2`；不再产生独立基类对象，而是引用动态类型为 Derived 的原对象。
 
 # 考察题目
 

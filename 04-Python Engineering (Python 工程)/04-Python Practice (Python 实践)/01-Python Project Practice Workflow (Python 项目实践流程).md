@@ -27,6 +27,41 @@ tags: [language/python, topic/project-delivery]
 
 一个 Python 工具完成时，应留下源码、测试、构建制品、匿名样例、一次真实失败记录和恢复方式。进一步选题和学习进度统一进入 Study Cycle，本篇不保存周次或月末清单。
 
+# 从需求到可检查契约：一个日志计数器
+
+假设输入是多行 `LEVEL message`，输出各级别出现次数；空行忽略，未知级别拒绝整批，不产生部分结果。先规定这些行为，才知道测试什么；下一步再由边界层负责读文件、把结果写成 JSON 和映射退出码。下面是可独立运行的纯核心和断言，输入全部在内存中：
+
+```python
+from collections import Counter
+
+
+def count_levels(text: str) -> dict[str, int]:
+    counts: Counter[str] = Counter()
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        level, sep, message = line.partition(" ")
+        if level not in {"INFO", "WARN", "ERROR"} or not sep or not message.strip():
+            raise ValueError(f"line {line_no}: expected LEVEL message")
+        counts[level] += 1
+    return dict(counts)
+
+
+assert count_levels("INFO started\nERROR failed\nINFO done\n") == {"INFO": 2, "ERROR": 1}
+assert count_levels("\n") == {}
+try:
+    count_levels("INFO ok\nDEBUG hidden")
+except ValueError as exc:
+    assert "line 2" in str(exc)
+else:
+    raise AssertionError("invalid level was accepted")
+print("normal, empty and invalid cases passed")
+```
+
+这里 `partition` 仅接受空格作为级别与消息的分隔；这是一条示例契约，不是通用日志格式。内存聚合适合小文件，规模变大时应改成流式读取并限定不同级别的数量；生产版本也应为编码错误、读取失败和输出目录权限设计 CLI 错误与测试。
+
+同目录临时文件加 `os.replace` 让支持该语义的文件系统上**单个目标文件**替换原子可见，不代表多文件事务、断电持久化或远程文件系统都安全；必要时还要 flush/fsync、恢复策略与平台验证。锁文件固定的是一组解析结果，不同平台或 Python 版本仍须分别验证；库声明的依赖版本范围也不等于应用锁文件。
+
 # 考察题目
 
 ## 1. 动手题

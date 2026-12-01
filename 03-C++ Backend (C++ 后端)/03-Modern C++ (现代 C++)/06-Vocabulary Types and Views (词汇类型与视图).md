@@ -47,7 +47,7 @@ int main() {
 
 ## `variant`：封闭的结果集合
 
-`variant` 任一时刻持有一个备选类型。读取不匹配的备选时，`std::get` 抛 `std::bad_variant_access`；`std::get_if` 返回空指针。对失败原因建模时，不要把所有打开失败误写成“文件不存在”：
+`variant` 通常持有一个备选类型，但在特定异常路径后也可能不持有任何值。读取不匹配的备选时，`std::get` 抛 `std::bad_variant_access`；`std::get_if` 返回空指针。对失败原因建模时，不要把所有打开失败误写成“文件不存在”：
 
 ```cpp
 #include <fstream>
@@ -93,7 +93,7 @@ int main() {
 #include <string_view>
 #include <vector>
 
-void log_message(std::string_view text); // 只在调用期间使用
+void log_message(std::string_view text) { (void)text; } // 只在调用期间使用
 void change_first(std::span<int> values) {
     if (!values.empty()) values.front() = 7;
 }
@@ -137,6 +137,35 @@ int main() {
 > 先问“拥有还是借用”，再问“失败需不需要原因”，最后才选方便的语法。短生命周期的只读参数可用视图；跨作用域保存时明确所有权；可恢复错误要返回足够诊断信息。
 
 参考：[C++ 标准库 `optional`](https://eel.is/c++draft/optional)、[`variant`](https://eel.is/c++draft/variant)、[`string_view`](https://eel.is/c++draft/string.view)、[`span`](https://eel.is/c++draft/views.span)。
+
+# 实战：复制视图不复制字符
+
+C++17 示例让调用者持有字符串，并只在所有者存活且未使字符引用失效时使用视图。
+
+```cpp
+#include <cassert>
+#include <string>
+#include <string_view>
+int main() {
+    std::string owner = "abc";
+    std::string_view view = owner;
+    std::string_view another = view;
+    owner[0] = 'z';
+    assert(another == "zbc");
+    std::string independent(view);
+    owner[0] = 'x';
+    assert(independent == "zbc" && view == "xbc");
+}
+```
+
+如果需要跨作用域保存，将视图复制为 `std::string` 才获得独立字符；不要先销毁所有者再运行悬垂视图的测试，因为那是未定义行为，而不是稳定的错误输出。
+
+## 自测：先推导再运行
+
+例子最后 independent 与 view 分别是什么？
+
+> [!note]- 核对答案
+> independent 是 zbc，view 是 xbc。前者拥有复制的字符，后者仍借用 owner。
 
 # 考察题目
 

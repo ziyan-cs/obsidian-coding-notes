@@ -107,6 +107,35 @@ format/lint -> compile/type check -> unit -> component
 
 快速、确定的检查先运行，昂贵检查后运行。门禁应基于风险：核心不变量失败必须阻断；覆盖率变化用于发现盲区，但单一覆盖率数字不能证明质量。
 
+# 贯穿案例：库存扣减的契约与可执行测试
+
+假设库存接口只接受非负整数库存和正整数购买量；库存足够时返回剩余量，不足时抛错且不更改库存。先验证纯规则，再用真实数据库验证并发事务和唯一约束；下面的函数不模拟数据库，不能证明并发安全或幂等性。
+
+```python
+import unittest
+
+def reserve(stock, quantity):
+    if type(stock) is not int or type(quantity) is not int or stock < 0 or quantity <= 0:
+        raise ValueError('invalid input')
+    if quantity > stock:
+        raise ValueError('insufficient stock')
+    return stock - quantity
+
+class ReserveTests(unittest.TestCase):
+    def test_boundaries(self):
+        self.assertEqual(reserve(3, 3), 0)
+        self.assertEqual(reserve(3, 1), 2)
+        for stock, quantity in [(3, 4), (3, 0), (-1, 1), (3, True)]:
+            with self.subTest(stock=stock, quantity=quantity):
+                with self.assertRaises(ValueError):
+                    reserve(stock, quantity)
+
+if __name__ == '__main__':
+    unittest.main()
+```
+
+保存为 `reserve_test.py` 后运行 `python3 reserve_test.py`，预期 1 个测试通过；删去不足库存检查则边界测试失败。布尔值在 Python 中是 `int` 的子类，故这里有意用精确类型检查；这是示例契约，不是所有接口都应如此。真实订单还要检查失败时持久状态不变，并在并发下验证原子性。
+
 # 实践与资料
 
 - [ ] 为一个 CRUD 服务写出风险清单，并将每项风险映射到测试层级。

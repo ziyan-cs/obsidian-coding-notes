@@ -117,6 +117,31 @@ func NewLimiter(capacity int) (*Limiter, error) {
 
 **参考资料：** [A Tour of Go](https://go.dev/tour/) · [The Go Programming Language Specification](https://go.dev/ref/spec) · [Effective Go](https://go.dev/doc/effective_go)
 
+# 动手：副本与共享字段
+
+将下面完整程序保存为 `main.go`，运行 `go run main.go`。`b` 是 `a` 的副本，修改整数不会影响 `a`；但 slice 描述符的副本仍指向同一数组，因此修改元素会影响 `a`。
+
+```go
+package main
+import "fmt"
+type Counter struct { N int; History []int }
+func (c Counter) AddCopy() { c.N++; c.History[0]++ }
+func (c *Counter) Add() { c.N++ }
+func main() {
+    a := Counter{History: []int{10}}
+    b := a
+    b.AddCopy()
+    b.Add()
+    fmt.Println(a.N, b.N, a.History[0]) // 0 1 11
+}
+```
+
+短声明中的“至少一个新变量”针对同一作用域：在内层块 `:=` 会创建新的绑定，而非修改外层；需要赋值外层时，先声明所需变量再用 `=`。此外，`var ch chan int` 上的发送和接收会一直阻塞，但在 `select` 中对应 case 永远不就绪，并不一定阻塞整个 select（例如有 default）。
+
+> [!question]- 自测与答案
+> 1. 将 `b.History[0]` 改为 20 后 `a.History[0]` 是什么？**20**，两者仍共享数组。
+> 2. 指针方法能否自动让并发加一安全？**不能**，需同步或其他明确的并发协议。
+
 # 考察题目
 
 ## 1. 动手题

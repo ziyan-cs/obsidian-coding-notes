@@ -66,18 +66,18 @@ for (;;) {
 }
 ```
 
-### 2. Worker 进程数量 = CPU 核数
+### 2. Worker 进程数量
 
 ```nginx
-worker_processes auto;  # = CPU 核心数
+worker_processes auto;  # 按环境检测处理器数量；结合容器配额和负载验证
 ```
 
 ### 3. 无阻塞调用
 
 ```
-- 文件读取 → 异步 I/O（aio）
+- 文件读取可能阻塞；aio/sendfile 等取决于配置、平台和文件系统
 - 上游连接 → epoll 事件驱动
-- 磁盘日志 → 缓冲区异步写
+- 日志写入可能阻塞；缓冲并不保证异步磁盘 I/O
 ```
 
 ## 惊群问题（Thundering Herd）
@@ -87,11 +87,11 @@ worker_processes auto;  # = CPU 核心数
 **Nginx 解决方案：accept_mutex 锁**
 
 ```nginx
-accept_mutex on;             # 默认开启
+accept_mutex on;             # 可选；现代版本默认 off，依环境选择
 accept_mutex_delay 500ms;    # 拿锁失败后等待时间
 ```
 
-**EPOLLEXCLUSIVE（Linux 4.5+）：** 内核级解决方案，只唤醒一个等待进程。
+**EPOLLEXCLUSIVE（Linux 4.5+）：** 内核提供的减少惊群机制；不应据此保证严格只唤醒一个等待者。
 
 ## 热加载（Hot Reload）
 
@@ -162,7 +162,7 @@ upstream backend_server {
     server 192.168.1.1:8080 weight=3;
     server 192.168.1.2:8080 weight=1;
 
-    # 3. IP 哈希（保持会话）
+    # 3. IP 哈希（尽力保持会话）
     ip_hash;
 
     # 4. 最少连接
@@ -174,7 +174,7 @@ upstream backend_server {
 |------|------|---------|
 | 轮询（RR） | 默认，按顺序分发 | 无状态服务 |
 | 加权轮询 | 指定权重比 | 后端性能不同 |
-| IP Hash | 同一 IP 始终到同一后端 | 需要 session 保持 |
+| IP Hash | 同一 IP 通常映射到同一后端；节点变化或故障可能改变 | 需要 session 保持 |
 | Least Connections | 选连接数最少的 | 请求处理时间不均 |
 
 ## location 匹配规则
@@ -248,9 +248,9 @@ server {
 > |------|------|
 > | location 匹配顺序 | 精确 > ^~ 前缀 > 正则 > 普通前缀 > / |
 > | proxy_pass 有无斜杠的区别 | 有斜杠去掉匹配路径，无斜杠全路径传递 |
-> | upstream 健康检查 | max_fails=3 fail_timeout=30s 自动踢出故障节点 |
+> | upstream 健康检查 | 被动失败计数依 proxy_next_upstream 等配置；不是主动健康检查 |
 > | 反向代理 vs 正向代理 | 正向代理代理客户端，反向代理代理服务端 |
-> | X-Forwarded-For | 传递客户端真实 IP |
+> | X-Forwarded-For | 转发地址链；只有信任代理边界后才能识别客户端地址 |
 >
 
 > [!tip]- **工程要点**
@@ -281,7 +281,7 @@ server {
 | 限流/限速      | ✓（limit_req）    | 不处理       |
 | 访问控制       | ✓（IP 黑名单）       | 不处理       |
 | 业务逻辑       | ✗               | ✓         |
-| 认证/鉴权      | 仅 Basic Auth    | ✓         |
+| 认证/鉴权      | Basic Auth、auth_request 等，取决于模块与配置 | ✓ |
 | 数据库操作      | ✗               | ✓         |
 
 ## Nginx 的优势
@@ -290,14 +290,14 @@ server {
 
 ```
 Nginx：单一进程处理数万并发（epoll 事件驱动）
-自写 Server：连接越多开销越大
+自写 Server：开销取决于事件模型、实现和负载，不能一概而论
 ```
 
 ### 安全隔离
 
 ```
 Nginx 做限流、IP 黑名单、过滤恶意请求
-→ 即使 Nginx 被打满，自写 Server 不会直接暴露
+→ 仍需网络隔离禁止绕过代理；代理自身过载时服务仍可能不可用
 ```
 
 ## 常见部署架构
@@ -329,7 +329,7 @@ Nginx（路由）
 ## 什么时候不需要 Nginx
 
 - 纯内网微服务（gRPC 直连）
-- 非 HTTP 协议服务（TCP/UDP）
+- 已有合适 TCP/UDP 代理或不需要代理的服务（Nginx stream 也支持 TCP/UDP）
 - 简单单体服务（开发/测试环境）
 
 > [!example]- 题型索引
@@ -337,7 +337,7 @@ Nginx（路由）
 > |------|------|
 > | 为什么用 Nginx 而不是全用自写 Server | Nginx 处理静态/TLS/限流/负载均衡更擅长 |
 > | 自写 Server 的优势 | 完全掌控业务逻辑 |
-> | 什么时候不需要 Nginx | 纯内网 gRPC、非 HTTP 协议 |
+> | 什么时候不需要 Nginx | 已有网关或不需要代理的内网服务 |
 > | sendfile 路径 | 避免文件数据先经过用户态；是否采用页缓存、DMA 和额外复制依赖内核、文件系统和设备 |
 > | Nginx + 自写 Server 是职责分离 | 各司其职，不互相替代 |
 >
@@ -346,6 +346,15 @@ Nginx（路由）
 > 反向代理可以承担 TLS、路由、静态文件与流量治理，但不是每个 Go/C++ 服务都必须部署 Nginx。已有网关、Ingress、云负载均衡或直接暴露服务时，应比较功能、额外跳数、运维与故障域。
 
 >
+
+
+# 配置推演：路径、信任与失败
+
+前述 upstream 块把多种互斥的均衡策略和重复 server 写在一起，**只用于列举，不能直接作为配置**；每个 upstream 只选一种策略。对于前缀 `location /api/`，`proxy_pass http://backend;` 通常保留 `/api/items`，而 `proxy_pass http://backend/;` 通常转为 `/items`；正则 location、变量和 rewrite 有不同规则。
+
+`proxy_read_timeout` 限制相邻上游读操作之间的空闲时间，不是整个请求截止时间。被动健康检查只在请求失败时累计，不等于主动探测；单上游等情况还有特殊行为。连接失败、超时和 500 是否重试取决于 `proxy_next_upstream`、请求发送阶段及方法；非幂等写入可能已经生效，必须结合业务幂等键。
+
+公网入口不能无条件信任客户端提交的 `X-Forwarded-For`：限定可信代理地址并配置 realip，或在最外层覆盖不可信头；上游只接受来自可信代理的连接。`limit_req` 的 key 和共享 zone 决定限流范围，不能把它当作业务配额或全局分布式限流。前文 root/nobody、worker 数和缓存共享均为示意，不是固定部署事实。
 
 # 考察题目
 

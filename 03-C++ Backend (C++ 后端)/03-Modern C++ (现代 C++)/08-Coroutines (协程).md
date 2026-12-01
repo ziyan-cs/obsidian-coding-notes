@@ -119,6 +119,29 @@ frame 的存储可经分配函数取得；满足条件时实现也可省略分�
 
 参考：[C++ 标准草案：await 表达式](https://eel.is/c++draft/expr.await)、[协程定义及参数生命周期](https://eel.is/c++draft/dcl.fct.def.coroutine)。
 
+# 实战：提前销毁生成器
+
+基于上面的 `Generator` 和 `count_to`，把以下代码替换原来的 `main` 编译运行：恢复一次后提前离开作用域，不需要遍历到完成。
+
+```cpp
+int main() {
+    {
+        auto numbers = count_to(3);
+        if (!numbers.next() || numbers.value() != 0) return 1;
+    } // Generator 析构并 destroy 已暂停的 frame
+    return 0;
+}
+```
+
+这验证提前退出路径能正常执行，但退出码本身不能证明没有泄漏；可在支持的平台用 AddressSanitizer/LeakSanitizer 检查。销毁后不能再使用 `value()` 返回的引用；真实异步场景还必须先处理可能持有 handle 的回调，不能照搬这个同步例子。
+
+## 自测：先推导再运行
+
+只调用一次 next 后离开作用域，返回的首个值是多少？frame 由谁销毁？
+
+> [!note]- 核对答案
+> 首值为 0；Generator 析构函数调用 handle.destroy() 销毁暂停的 frame。该结论只针对本同步实现。
+
 # 考察题目
 
 ## 1. 动手题

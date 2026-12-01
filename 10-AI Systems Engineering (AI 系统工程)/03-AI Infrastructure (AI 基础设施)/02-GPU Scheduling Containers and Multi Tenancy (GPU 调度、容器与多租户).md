@@ -35,7 +35,7 @@ GPU 容器仍使用宿主机内核与驱动。镜像中的 CUDA 用户态库、�
 
 # 资源发现、拓扑和故障处理
 
-设备插件让调度器看到 GPU 资源，但显存需求、NVLink/PCIe 拓扑、MIG profile、驱动和权重位置通常需要标签、扩展调度器或队列系统表达。多卡任务若跨错误拓扑，通信可能成为主要瓶颈。
+设备插件向节点通告 GPU 资源，使调度器可按资源数量调度，但显存需求、NVLink/PCIe 拓扑、MIG profile、驱动和权重位置通常需要标签、扩展调度器或队列系统表达。多卡任务若跨错误拓扑，通信可能成为主要瓶颈。
 
 在线推理、批处理和训练使用不同优先级与抢占策略。离线任务通过 checkpoint 恢复；在线副本在驱逐前停止接流量并排空。节点故障、GPU reset、ECC 错误和 OOM 要有分类指标与自动隔离，不能只让 Pod 无限重启。
 
@@ -48,6 +48,23 @@ GPU 容器仍使用宿主机内核与驱动。镜像中的 CUDA 用户态库、�
 记录每模型/租户 GPU 时间、排队、吞吐、失败和单位请求成本。离线任务可使用抢占资源和检查点，在线服务需要预留容量与快速降级。
 
 **上线验收**：在目标节点完成镜像与权重下载、模型加载和 warm-up 后，发送真实推理请求才宣布 ready。分别记录冷启动、稳态吞吐、TTFT、逐 token 延迟、显存峰值和 OOM；对共享 GPU 再增加 A/B 租户干扰实验。若扩容时间超过可接受的排队时限，预热容量、准入控制或降级策略必须先到位。
+
+# 从资源声明到可用服务
+
+调度器先根据节点已通告资源、约束和可分配量选节点；设备插件/运行时再配合设备分配和容器访问，应用加载权重后才能处理请求。卡数只是可调度资源，不自动证明剩余显存足够、拓扑合适或租户隔离充分。Kubernetes 官方 GPU 调度文档（[原文](https://kubernetes.io/docs/tasks/manage-gpus/scheduling-gpus/)，核验 2026-11-30）说明需要厂商驱动与设备插件，GPU 可只设 limits，若同时设置 requests 则两者必须相等；适用于该文所述 device-plugin 扩展资源路径，具体设备共享与隔离看厂商实现。
+
+下面用整数 MiB 做**单卡保守预算模型**，不是 Kubernetes 调度器或 GPU 实测。假设权重 9000、运行时和工作区峰值 2000、KV 每请求 512、预留 1000，设备 16000 MiB：
+
+```python
+capacity, weights, workspace, reserve, per_request = 16000, 9000, 2000, 1000, 512
+def fits(n):
+    return weights + workspace + reserve + n * per_request <= capacity
+assert fits(7) and not fits(8)
+assert weights < capacity and not fits(8)  # 反例：权重放得下不代表并发可用
+print('max admitted:', max(n for n in range(100) if fits(n)))
+```
+
+预期 `max admitted: 7`。此模型把峰值看作固定且可相加，实际长度、显存碎片、运行时分配和多模型竞争可能使结果偏离；应在目标设备测峰值并保留余量。共享方案的故障域、显存隔离、算力隔离和侧信道防护不能互相等同；MIG、MPS 和时间共享的能力应按实际型号、驱动和部署配置核验，而非凭名称认定安全。
 
 # 考察题目
 
@@ -64,3 +81,5 @@ GPU 容器仍使用宿主机内核与驱动。镜像中的 CUDA 用户态库、�
 
 > [!note]- 参考答案
 > 除权重外还要算 KV cache、激活、批次、碎片和并发峰值；多租户需资源上限、隔离与调度策略，并用实际负载验证。
+
+> 相关：[[04-Cluster Scheduling Resources and Storage (集群调度、资源与存储)]]

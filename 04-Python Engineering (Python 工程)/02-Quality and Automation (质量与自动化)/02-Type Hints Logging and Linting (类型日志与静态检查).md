@@ -73,3 +73,42 @@ union 通过真实判断收窄：`if value is None`、`isinstance`、枚举分�
 
 > [!note]- 参考答案
 > 不能，类型标注不验证运行时输入；边界需解析、校验并收窄类型。日志还需结构化、脱敏与关联标识，lint 只覆盖其规则范围。
+
+> 相关：[[02-Security Logging and Detection (安全日志与检测)]]
+
+# 跟做：验证输入，不记录原始秘密
+
+保存为 `test_boundary.py`，运行 `python -m pytest -q test_boundary.py`。这是运行时校验与日志字段示例：`extra` 添加 LogRecord 字段，但默认 formatter **不会自动输出 JSON**；要输出结构化 JSON 仍需配置 formatter/handler。不要把不可信的 request_id 当作已脱敏数据。
+
+```python
+import logging
+import pytest
+
+log = logging.getLogger(__name__)
+
+def read_port(data: object, request_id: str) -> int:
+    if not isinstance(data, dict):
+        log.warning("invalid config", extra={"request_id": request_id, "error_kind": "root"})
+        raise ValueError("expected object")
+    port = data.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        log.warning("invalid config", extra={"request_id": request_id, "error_kind": "port"})
+        raise ValueError("invalid port")
+    return port
+
+def test_valid_and_invalid(caplog):
+    assert read_port({"port": 80}, "req-1") == 80
+    with pytest.raises(ValueError, match="invalid port"):
+        read_port({"port": True, "token": "secret-value"}, "req-2")
+    record = caplog.records[-1]
+    assert record.request_id == "req-2"
+    assert record.error_kind == "port"
+    assert "secret-value" not in record.getMessage()
+```
+
+`bool` 是 `int` 的子类，所以 `isinstance(True, int)` 为真；此处有意要求精确整数。测试只检查消息和指定字段，并不能证明所有 handler、异常堆栈或其他字段绝无泄漏。`logging` 的 `%` 参数延迟格式化，但传入前表达式仍会求值。
+
+> [!question]- 自测与答案
+> `cast(int, "80")` 会变成数字吗？为什么 `port=True` 被拒绝？
+>
+> 不会，`cast` 不做运行时转换或检查；`True` 虽是 `int` 的子类，却不是端口整数，本例用精确类型和范围共同约束。

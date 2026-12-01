@@ -150,6 +150,12 @@ C++ OpenTelemetry 的 SDK、Exporter、传输与框架集成是**不同层**。�
 > [!info]- 关联笔记
 > 测试证据设计与可观测性语义统一见 [Testing Strategy and Evidence (测试策略与证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/01-Testing Strategy and Evidence (测试策略与证据).md>) 和 [Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/05-Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪).md>)；本篇聚焦 GoogleTest/GMock、spdlog、Prometheus 与 OpenTelemetry C++。
 
+# 一个请求失败的可核对证据链
+
+假设 `POST /orders` 的存储调用超时：服务契约规定返回 503，且不得报告创建成功。单元测试用可控的 Store 返回失败，断言 `persist` 返回 false；这只覆盖转换逻辑。另建集成测试让真实测试数据库不可用或超过受控超时，断言 HTTP 状态、响应语义及连接最终归还；清理环境，不能依赖生产数据库。这里 503 是该例的明确契约，不是所有存储错误都必须返回 503。
+
+生产定位时先按时间窗口和**路由模板**看请求总数、503 数与延迟直方图；再用一次请求的 trace ID 关联 trace 与结构化日志，确认超时发生在哪一段，最后把故障条件变成回归测试。抽样可能使该请求没有 trace，此时日志和指标仍可提供证据。ID 应进入日志或 trace，而非指标 label；指标使用低基数维度，否则每个请求都可能生成新时序。
+
 # 考察题目
 
 ## 1. 动手题
@@ -165,3 +171,12 @@ C++ OpenTelemetry 的 SDK、Exporter、传输与框架集成是**不同层**。�
 
 > [!note]- 参考答案
 > 按请求标识关联日志、错误和资源指标，确认环境与依赖差异；补真实协议或依赖的集成测试，避免把日志数量当成可观测性。
+
+> 相关：[[05-Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪)]] · [[05-Observability and Operations (可观测性与运行)]]
+
+## 3. 告警诊断题
+
+100 个请求中 20 个返回 503；日志有 trace ID，但采样后只留下部分 trace。错误率是多少？怎样找到原因而不制造高基数指标？
+
+> [!note]- 参考答案
+> 错误率是 20%。按路由模板和时间窗口看错误与延迟，再关联保留下来的 trace 和对应日志；未采样请求使用日志和其他证据。trace ID 不作为指标标签，不能以缺少 trace 判定请求未发生。

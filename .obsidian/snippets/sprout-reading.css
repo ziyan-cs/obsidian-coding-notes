@@ -1,0 +1,146 @@
+/* sprout-reading.css —— 已部署并在 Obsidian-Coding 启用
+ * 目标：Minimal / Technical / Editorial
+ * 只做四件事：行高与阅读宽度、标题层级、代码与表格、callout 间距
+ * 不改变主题配色；只用 Obsidian 主题变量，深浅色自动兼容。
+ */
+
+/* ---------- 1. 正文：行高、宽度、段距 ---------- */
+.markdown-preview-view.is-readable-line-width .markdown-preview-sizer,
+.markdown-source-view.mod-cm6.is-readable-line-width .cm-sizer {
+  max-width: 42rem;
+}
+
+.markdown-preview-view,
+.markdown-source-view.mod-cm6 .cm-content {
+  line-height: 1.75;
+  letter-spacing: 0.01em;
+}
+
+.markdown-preview-view p,
+.markdown-source-view.mod-cm6 .cm-line {
+  margin-block: 0; /* 由段间距统一控制，避免双重间距 */
+}
+
+.markdown-preview-view p + p {
+  margin-top: 0.9em;
+}
+
+/* ---------- 2. 标题层级 ---------- */
+.markdown-preview-view h1,
+.markdown-source-view.mod-cm6 .HyperMD-header-1 {
+  font-size: 1.55em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding-bottom: 0.35em;
+  margin-bottom: 1em;
+}
+
+.markdown-preview-view h2,
+.markdown-source-view.mod-cm6 .HyperMD-header-2 {
+  font-size: 1.25em;
+  font-weight: 600;
+  margin-top: 2em;
+  margin-bottom: 0.6em;
+}
+
+.markdown-preview-view h3,
+.markdown-source-view.mod-cm6 .HyperMD-header-3 {
+  font-size: 1.08em;
+  font-weight: 600;
+  margin-top: 1.4em;
+  margin-bottom: 0.4em;
+}
+
+/* 四级及以下：视觉接近正文，靠字重区分，避免"标题过密" */
+.markdown-preview-view h4,
+.markdown-source-view.mod-cm6 .HyperMD-header-4 {
+  font-size: 1em;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+/* ---------- 3. 代码与表格 ---------- */
+.markdown-preview-view code,
+.markdown-source-view.mod-cm6 .cm-inline-code {
+  font-family: "JetBrains Mono", "Maple Mono NF CN", "DejaVu Sans Mono", monospace;
+  font-size: 0.9em;
+}
+
+.markdown-preview-view pre code,
+.markdown-source-view.mod-cm6 .HyperMD-codeblock {
+  font-family: "JetBrains Mono", "Maple Mono NF CN", "DejaVu Sans Mono", monospace;
+  font-size: 0.88em;
+  line-height: 1.55;
+}
+
+/* 代码块横向滚动，不折行（折行会破坏缩进语义） */
+.markdown-preview-view pre {
+  overflow-x: auto;
+  padding: 0.9em 1em;
+  border-radius: 4px;
+}
+
+.markdown-preview-view table {
+  font-size: 0.94em;
+  border-collapse: collapse;
+  width: auto;
+  max-width: 100%;
+}
+
+.markdown-preview-view th,
+.markdown-preview-view td {
+  padding: 0.45em 0.8em;
+  border: none;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.markdown-preview-view th {
+  font-weight: 600;
+  border-bottom: 1.5px solid var(--background-modifier-border);
+}
+
+/* ---------- 4. Callout：只调间距与左侧竖线，不换配色 ---------- */
+.markdown-preview-view .callout {
+  padding: 0.7em 0.9em;
+  margin-block: 1.1em;
+  border-left-width: 2px;
+  border-radius: 3px;
+  background: transparent;
+  border-left-color: var(--background-modifier-border);
+}
+
+.markdown-preview-view .callout-title {
+  font-weight: 600;
+  font-size: 0.96em;
+}
+
+/* 导言型 abstract：略微软一点的字色，不抢正文 */
+.markdown-preview-view .callout[data-callout="abstract"] {
+  color: var(--text-muted);
+  border-left-color: var(--text-faint);
+}
+
+/* 折叠答案：默认收起，标题行保持可点 */
+.markdown-preview-view .callout[data-callout="note"].is-collapsed .callout-content {
+  display: none;
+}
+
+/* ---------- 5. 分隔线与引用 ---------- */
+.markdown-preview-view hr {
+  border: none;
+  border-top: 1px solid var(--background-modifier-border);
+  margin-block: 2.2em;
+}
+
+.markdown-preview-view blockquote {
+  border-left: 2px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  margin-inline: 0;
+  padding-left: 1em;
+}
+
+/* ---------- 6. Mermaid：留白即可，不改主题 ---------- */
+.markdown-preview-view .mermaid {
+  margin-block: 1.2em;
+}

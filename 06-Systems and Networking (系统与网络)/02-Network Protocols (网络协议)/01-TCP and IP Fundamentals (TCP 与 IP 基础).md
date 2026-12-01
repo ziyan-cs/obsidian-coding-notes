@@ -101,8 +101,8 @@ DNS 是分布式命名系统，不只返回 IP：`A/AAAA` 提供地址，`CNAME`
 
 ## 查询方式
 
-- 递归查询：客户端只问一次本地 DNS，由本地 DNS 代为查询到底，最终返回结果
-- 迭代查询：本地 DNS 一层层向上询问，每次只得到下一级服务器的地址，自行继续追问
+- 递归查询：客户端请求递归解析器代查；解析器可使用缓存、询问其他服务器并返回答案或错误，客户端也可能重试。
+- 迭代查询：解析器向服务器询问，服务器可能返回答案、否定结果或委派信息；得到委派后解析器自行继续追问。
 
 ## 典型解析流程（不是固定软件执行顺序）
 
@@ -132,6 +132,31 @@ DNS 是分布式命名系统，不只返回 IP：`A/AAAA` 提供地址，`CNAME`
 
 **参考资料：** 下一步：[02-TCP Handshake and State Machine (TCP 握手与状态机)](<./02-TCP Handshake and State Machine (TCP 握手与状态机).md>)
 
+# 本机实验：域名、端口与失败层次
+
+Python 3，无需外网。`localhost` 的地址由本机解析配置决定；服务端只监听 IPv4 回环。先观察解析，再连接实际绑定的临时端口，最后关闭监听器并连接同一端口。预期前者成功、后者被拒绝；其他进程恰好抢占端口会使反例不确定。
+
+```python
+import socket
+print('localhost IPv4:', socket.getaddrinfo('localhost', None, socket.AF_INET)[0][4][0])
+server = socket.socket()
+server.bind(('127.0.0.1', 0))
+server.listen(1)
+address = server.getsockname()
+client = socket.create_connection(address, timeout=1)
+peer, remote = server.accept()
+print('connected:', client.getpeername() == address, remote == client.getsockname())
+peer.close(); client.close(); server.close()
+try:
+    socket.create_connection(address, timeout=1)
+except ConnectionRefusedError:
+    print('closed port: refused')
+else:
+    raise AssertionError('port was reused')
+```
+
+回环不会经过物理网卡或展示以太网 MAC；实验只证明本机解析和端口分用，不能证明公网路由或 DNS 权威服务器可达。DNS 递归是请求解析器代查的语义，不保证客户端只发一次请求；迭代回答也可能直接给出答案或否定结果，不总是委派。
+
 # 考察题目
 
 ## 1. 动手题
@@ -147,3 +172,23 @@ DNS 是分布式命名系统，不只返回 IP：`A/AAAA` 提供地址，`CNAME`
 
 > [!note]- 参考答案
 > DNS 得到地址，IP 负责跨网络寻址与路由，TCP 用源/目标地址和端口标识连接并可靠传字节流；目标主机按端口和连接元组分用到 socket。
+
+## 3. 预测题
+
+本机 `192.168.1.10`，默认网关 `192.168.1.1`，访问 `203.0.113.9:443`。
+
+1. ARP 请求解析的是谁的 MAC？目的主机还是网关？
+2. 数据包每经过一跳路由器，源/目的 **IP** 会不会变？源/目的 **MAC** 呢？
+
+> [!note]- 判分锚
+> ARP 解析的是**下一跳**（网关 `192.168.1.1`）的 MAC，不是目的 IP 的 MAC；IP 在整条路径上保持不变（NAT 例外），MAC 每跳重写。答“ARP 找目的主机 MAC”记 L2。
+
+## 4. 迁移题
+
+把这套分层搬到容器与 NAT 环境：
+
+1. `curl` 访问容器内服务时，NAT 改的是哪一层的哪个字段？
+2. 域名解析（DNS）与建立 TCP 连接，哪个先发生？在什么情况下顺序看起来反过来？
+
+> [!note]- 判分锚
+> NAT 可改 IP 地址，NAPT 还可改传输层端口；普通 NAT 不解析应用内容，但应用层网关可能改写载荷。新连接若使用域名一般先解析；直连 IP、缓存或复用已有连接时可不发生新的 DNS 查询。只答“NAT 做地址转换”说不出端口这一步，记 L2。

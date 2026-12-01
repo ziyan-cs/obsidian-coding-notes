@@ -100,6 +100,50 @@ NUMA 机器上，线程访问其他节点的内存可能付出额外成本；但
 
 规范核对：[原子智能指针的 lock-free 查询](https://eel.is/c++draft/util.smartptr.atomic)、[进展保证](https://eel.is/c++draft/intro.progress)、[缓存干扰常量](https://eel.is/c++draft/hardware.interference)。
 
+# 对照实验：同一工作量的正确性基线
+
+下面以两个线程各累加 100000 次，对比 CAS 循环与 mutex：两者最后都必须是 200000；这不是性能排名。`expected + 1` 在每次失败后重新计算；计数器不发布其他数据，故可用 relaxed。失败次数受调度影响，可以是 0。
+
+```cpp
+#include <atomic>
+#include <cassert>
+#include <iostream>
+#include <mutex>
+#include <thread>
+int main() {
+    constexpr int n = 100000;
+    std::atomic<int> atomic_count{0};
+    std::atomic<unsigned long> failures{0};
+    int locked_count = 0;
+    std::mutex m;
+    auto work = [&] {
+        unsigned long local_failures = 0;
+        for (int i = 0; i < n; ++i) {
+            int expected = atomic_count.load(std::memory_order_relaxed);
+            while (!atomic_count.compare_exchange_weak(
+                expected, expected + 1, std::memory_order_relaxed,
+                std::memory_order_relaxed)) ++local_failures;
+            { std::lock_guard<std::mutex> lock(m); ++locked_count; }
+        }
+        failures.fetch_add(local_failures, std::memory_order_relaxed);
+    };
+    std::thread a(work), b(work);
+    a.join(); b.join();
+    assert(atomic_count.load() == 2 * n && locked_count == 2 * n);
+    std::cout << atomic_count.load() << ' ' << locked_count << ' '
+              << failures.load() << '\n';
+}
+```
+
+`g++ -std=c++17 -O2 -pthread -Wall -Wextra demo.cpp && ./a.out`；前两列均应为 200000，第三列随运行变化。两个操作交错在同一循环中，互相影响，**不能拿此程序测量两者速度**。真正对比时分开两个等工作量程序，固定线程数、编译器/优化级别、机器与亲和性，预热并重复，报告耗时分布、吞吐及系统噪声；CAS 失败数只是争用线索，不单独证明伪共享。通过正确性断言也不能证明任意并发执行都安全。
+
+## 现象归因自测
+
+两个计数器都正确但吞吐下降，是否一定是 data race？如何区分真共享与伪共享？
+
+> [!note]- 可核答案
+> 不一定：竞争同一个计数器是真共享；线程各写不同变量但落在同一缓存行可能是伪共享，两者均可无 data race。检查地址布局并在相同工作量下分离字段、重复测量，结合缓存一致性采样；变化本身还可能受布局和调度等混杂因素影响。
+
 # 考察题目
 
 ## 1. 动手题

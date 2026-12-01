@@ -31,6 +31,8 @@ API Server 是资源操作入口；etcd 保存集群状态；scheduler 为未调
 
 Pod 是最小部署单元，内部容器共享网络命名空间和声明的卷，适合紧密耦合的 sidecar/init container，不是把任意服务塞在一起的“小虚拟机”。Pod 可被替换，应用不能依赖它的名称、IP 或本地临时文件永久存在。
 
+一个具体协调过程：创建 replicas=3 的 Deployment 后，Deployment controller 管理 ReplicaSet，ReplicaSet 补足 Pod；scheduler 为每个未绑定 Pod 选择节点，节点 kubelet 再通过运行时拉取镜像、挂载并启动容器。EndpointSlice controller 根据 Service selector 与 Pod 标签维护 EndpointSlice，网络数据面再依据 endpoint 实现转发。各控制环异步工作，任一环节失败都可能让已接受的对象迟迟无法服务。
+
 # Workload Controller（工作负载控制器）
 
 | 资源 | 适用场景 | 关键语义 |
@@ -109,6 +111,9 @@ Pod IP 会变化。Service 用 selector 选择一组后端 Pod，并提供稳定
 ## 架构自测
 
 从一次 Deployment 更新开始，说明 API Server、controller、scheduler、kubelet、Pod 和 Service 分别做什么；再解释一个 Pod Running 但请求仍失败时应检查哪些层。
+> [!note]- 参考答案
+> API 接受模板后，Deployment/ReplicaSet 控制器创建替代 Pod，scheduler 绑定节点，kubelet 启动容器；Service 利用标签与 EndpointSlice 提供稳定入口。Running 不代表 Ready：再核对探针、端点、端口、DNS、网络策略及下游。
+
 官方参考：[Kubernetes Cluster Architecture](https://kubernetes.io/docs/concepts/architecture/) · [Pods](https://kubernetes.io/docs/concepts/workloads/pods/) · [Deployments](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)
 
 # 考察题目
@@ -118,7 +123,7 @@ Pod IP 会变化。Service 用 selector 选择一组后端 Pod，并提供稳定
 部署两个副本与 Service，故意改错 selector 和 targetPort；用 Endpoint、事件与请求验证定位。
 
 > [!note]- 验收要点
-> 能分别发现无 Endpoint 与端口错配；修复后请求到达两个副本。
+> 能分别发现无 Endpoint 与端口错配；修复后通过分别核对各后端或充分观察请求和日志，验证两个副本均可服务；少量请求受连接复用等影响，不保证均匀分发。
 
 ## 2. 机制追问
 
@@ -126,3 +131,10 @@ Pod 正常运行但 Service 无法访问，排查顺序是什么？
 
 > [!note]- 参考答案
 > 核对 selector 与 Endpoint、容器监听地址和端口、readiness、Service/targetPort、网络策略及 DNS；Pod Running 不代表流量已被路由。
+
+## 3. 定位题：标签与端口
+
+Pod 标签是 `app: api`、监听 8080；Service selector 写成 `app: web`。修正 selector 后仍无法访问，发现 targetPort 为 9090。分别预期什么证据？
+
+> [!note]- 参考答案
+> 首先 selector 不匹配，正常情况下没有匹配后端；修正后检查 EndpointSlice 中地址及 ready 条件。目标端口错误仍可能导致连接失败，即使 endpoint 已存在；将 targetPort 改为 8080 后再请求验证。连接复用或负载分配不保证少量请求必定命中两个副本。

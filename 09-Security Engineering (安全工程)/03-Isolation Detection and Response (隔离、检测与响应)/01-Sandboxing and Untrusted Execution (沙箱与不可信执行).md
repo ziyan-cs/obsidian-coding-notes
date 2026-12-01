@@ -55,11 +55,31 @@ untrusted job -> queue -> isolated worker -> artifact quarantine
 
 即使沙箱被突破，网络分段、短期凭据、最小权限、只读数据和异常检测也应限制影响。定期升级内核与运行时，并通过故障注入验证 timeout、强制终止和清理路径。
 
+# 从任务到隔离边界
+
+在线判题中，攻击者控制源码、输入和输出；其他租户数据、节点身份、内部网络是资产。控制面负责策略和清理，执行面处理不可信任务，返回的结果和制品也不可信。编译器同样处理不可信源码，编译与运行都须隔离。
+
+固定可信镜像标识；分配独立临时空间和非特权身份，不复用跨租户可写缓存。文件路径校验要考虑穿越、符号链接和竞态；默认拒绝网络并仅放行必要目的地。CPU 配额控制速率，累计 CPU 时间衡量计算，wall time 包含等待；内存、进程、磁盘和输出需分别限额。持续受控消费输出或终止，防止管道塞满导致假性超时。超限后终止整个隔离单元，确认子进程退出、回收卷；清理失败则隔离节点并告警。审计策略版本、终止原因和清理结果。
+
+下面仅是策略项完整性模型，不执行任务，也不证明真实隔离生效：
+
+```python
+required = {"identity", "filesystem", "network", "cpu", "memory", "pids", "disk", "wall_time", "output", "cleanup"}
+def complete(enabled):
+    return required <= set(enabled)
+assert complete(required)
+assert not complete(required - {"network"})
+assert not complete(required - {"cleanup"})
+print("policy model: 3 checks passed")
+```
+
+实际还须验证限额作用域、参数、漏洞及异常路径；VM 也非绝对安全。仅在授权的专用测试环境使用虚构数据、可控目的地和严格限额。参考 [NIST SP 800-190](https://csrc.nist.gov/pubs/sp/800/190/final)（2017；具体配置以运行时当前文档为准）。
+
 # 考察题目
 
 ## 1. 动手题
 
-运行受限程序尝试读宿主敏感文件、访问外网、无限循环和大量分配，记录各项拒绝/终止。
+在经授权的专用隔离测试环境，用虚构文件和可控目的地、严格资源上限验证读取、网络、超时及内存限制；禁止测试真实宿主敏感文件或外部服务。
 
 > [!note]- 验收要点
 > 文件、网络、CPU、内存与时间限制按威胁模型生效；容器本身不是完整沙箱。

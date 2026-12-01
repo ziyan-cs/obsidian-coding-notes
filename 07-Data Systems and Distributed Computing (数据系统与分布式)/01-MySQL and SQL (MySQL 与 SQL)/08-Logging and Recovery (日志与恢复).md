@@ -138,8 +138,8 @@ Checkpoint 解决了两个问题：
   ┌─────────────────────────────────────────────────┐
   │  checkpoint ────→ crash ──────────────────────→ │
   │      │                          │               │
-  │  All dirty pages             Redo logs          │
-  |  flushed to disk             to replay          |
+  │  Older redo no longer       Redo logs          │
+  |  needed for recovery         to replay          |
   │  (No recovery required)      (Forward recovery) │
   └─────────────────────────────────────────────────┘
 ```
@@ -190,13 +190,13 @@ Checkpoint 解决了两个问题：
            ▼
 ┌───────────────────────────────┐
 │  Recovery Complete            │
-│  Data Consistency Guaranteed  │
+│  Recovery under assumptions   │
 └───────────────────────────────┘
 ```
 
 # LSN（Log Sequence Number）
 
-LSN 是 redo log 的唯一标识，单调递增：
+LSN 是 redo 日志流中的序列位置，随日志推进单调增加：
 
 ```
 LSN 的作用：
@@ -258,7 +258,7 @@ STATEMENT 记录语句及执行所需上下文。部分依赖数据分布、执�
 ### ROW 格式（MySQL 8.4 默认）
 
 ```sql
--- 记录的是每一行修改前后的值
+-- 概念示意：具体记录哪些列取决于 binlog_row_image 等配置
 UPDATE user SET balance=balance-100 WHERE id=1;
 -- binlog 中记录：
 --   BEFORE: {id=1, name='Bob', balance=500}
@@ -326,6 +326,20 @@ SHOW BINLOG EVENTS IN 'mysql-bin.000001';       -- binlog 事件内容
 > [!tip]- **工程要点**：`binlog_format`、`sync_binlog`、redo flush 策略与复制拓扑需要按恢复目标和性能预算配置；ROW 常用于降低复制语义差异，但不等于“复制永不丢失”。两阶段提交协调 binlog 与 redo 的提交恢复判定，仍不能替代副本确认、备份和故障演练。
 
 **参考资料：** 下一步：[09-Query Analysis and Optimization (查询分析与优化)](<./09-Query Analysis and Optimization (查询分析与优化).md>)
+
+# 用故障时间线判断恢复目标
+
+一次性测试实例中，设账号 1 初始余额 100：事务 T 更新为 80。若崩溃发生在提交前，恢复应撤销 T；若提交确认后崩溃，在 redo/binlog 可靠刷盘且设备兑现 flush 的假设下，恢复应保留 80。若客户端提交请求后连接断开，则提交结果未知：不能直接重试扣款，必须用唯一业务请求号查询并幂等处理。模拟只表达判定，不模拟真实页、组提交或系统故障：
+
+```python
+def recover(before, after, committed):
+    return after if committed else before
+assert recover(100, 80, False) == 100
+assert recover(100, 80, True) == 80
+print('simulated recovery: uncommitted=100 committed=80')
+```
+
+内部两阶段提交的时间线以 binlog 开启、事务有 binlog 事件及相关日志可恢复为前提；crash 时有无完整事务事件而非仅文件存在，决定 prepare 事务的恢复判定。该协议不等于已确认副本持久化，也不能替代备份与 binlog 连续性演练。
 
 # 考察题目
 

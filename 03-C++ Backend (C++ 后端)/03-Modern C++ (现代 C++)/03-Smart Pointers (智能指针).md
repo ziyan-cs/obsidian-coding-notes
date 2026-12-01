@@ -182,6 +182,33 @@ public:
 |典型开销|接近裸指针；自定义 deleter 可能影响对象大小|控制块 + 引用计数操作|共享控制块，不增加强计数|
 |使用场景|默认首选|共享所有权|打破循环引用、缓存、观察者|
 
+# 实战：观察者不延长寿命
+
+C++17 示例先锁定一个活对象，再销毁唯一强拥有者，验证弱观察失效；锁定成功产生的临时强引用必须在销毁前退出作用域。
+
+```cpp
+#include <cassert>
+#include <memory>
+int main() {
+    std::weak_ptr<int> weak;
+    {
+        auto owner = std::make_shared<int>(42);
+        weak = owner;
+        { auto guard = weak.lock(); assert(guard && *guard == 42); }
+    }
+    assert(!weak.lock());
+}
+```
+
+`expired()` 与随后 `lock()` 之间对象可能被另一线程释放；判断和使用应合并成一次 `lock()`。该模式保护对象寿命，不保护对象内容和容器本身的并发访问。
+
+## 自测：先推导再运行
+
+把 guard 移到外层并保持存活，owner 析构后 weak.lock() 是否为空？
+
+> [!note]- 核对答案
+> 不为空：guard 仍是强拥有者；它销毁后才会释放对象，前提是没有其他强拥有者。
+
 # 考察题目
 
 ## 1. 动手题

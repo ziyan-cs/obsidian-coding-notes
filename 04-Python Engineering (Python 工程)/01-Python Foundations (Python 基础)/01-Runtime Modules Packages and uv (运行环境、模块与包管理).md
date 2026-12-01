@@ -28,7 +28,14 @@ uv lock --check
 uv sync --locked
 ```
 
-`uv add` 更新项目元数据与 lockfile；`uv run` 会在默认配置下确保项目环境已锁定、同步后再运行命令。CI 中用 `uv lock --check` 或命令的 `--locked` 选项拒绝过期 lockfile，避免构建时悄悄重新解析版本。`uv sync` 默认做 exact sync，未列在 lockfile 的额外包可能被移除；不要把它当成无副作用的“安装一下”。
+`uv add` 更新项目元数据与 lockfile；`uv run` 会在默认配置下确保项目环境已锁定、同步后再运行命令。新建项目默认可能没有测试：`pytest` 收集到 0 项时退出码为 5，须先在项目根目录创建 `test_smoke.py`（以下是完整文件）再运行该命令：
+
+```python
+def test_smoke():
+    assert 2 + 2 == 4
+```
+
+CI 中用 `uv lock --check` 或命令的 `--locked` 选项拒绝过期 lockfile，避免构建时悄悄重新解析版本。`uv sync` 默认做 exact sync，未列在 lockfile 的额外包可能被移除；不要把它当成无副作用的“安装一下”。
 
 # 解释器与模块边界
 
@@ -74,6 +81,36 @@ src/example_app/
 官方资料：[uv 项目布局](https://docs.astral.sh/uv/concepts/projects/layout/) · [锁定与同步](https://docs.astral.sh/uv/concepts/projects/sync/)
 
 **参考资料：** 下一步：[02-Objects Names Mutability and Copying (对象、名称、可变性与复制)](<./02-Objects Names Mutability and Copying (对象、名称、可变性与复制).md>)
+
+# 从导入到入口：可验证的最小包
+
+解释器先依据导入路径查找模块；首次导入执行顶层代码并缓存，之后同进程通常复用缓存。`__name__ == "__main__"` 将命令行入口和可导入的定义分开。普通包通常有 `__init__.py`；命名空间包也可以没有它。下面在**空临时目录**运行，不需要网络或安装第三方包：
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
+import sys
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    package = root / "app"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "cli.py").write_text(
+        'def main():\n    print("ready")\n\nif __name__ == "__main__":\n    main()\n',
+        encoding="utf-8",
+    )
+    run = subprocess.run([sys.executable, "-m", "app.cli"], cwd=root,
+                         text=True, capture_output=True, check=True)
+    assert run.stdout.strip() == "ready"
+    # 隔离模式移除当前目录等不安全搜索路径，未安装时无法导入。
+    bad = subprocess.run([sys.executable, "-I", "-m", "app.cli"], cwd=root,
+                         text=True, capture_output=True)
+    assert bad.returncode != 0 and "ModuleNotFoundError" in bad.stderr
+```
+
+该实验只证明当前目录搜索与隔离模式的差异，不等于已安装项目。要在任意目录运行，需把包安装到所选环境，并使用该环境解释器；激活环境只是方便 shell 查找命令，不是创建环境的必要条件。锁文件也不能单独保证跨平台构建完全一致：Python 版本、平台、索引和构建依赖仍会影响结果。
 
 # 考察题目
 

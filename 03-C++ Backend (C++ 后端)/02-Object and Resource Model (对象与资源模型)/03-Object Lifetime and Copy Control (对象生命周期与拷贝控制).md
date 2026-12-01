@@ -26,7 +26,7 @@ moved-from object -> valid for destruction and assignment
 
 > [!warning]- 易错点
 > - 只写析构函数，却忘记自定义拷贝，导致浅拷贝与 double free。
-> - 认为 moved-from 对象不可再用；正确要求是它处于有效但未指定状态。
+> - 认为所有 moved-from 对象都不可再用，或都自动处于有效但未指定状态；标准库类型通常承诺有效但未指定（有具体例外），自定义类型的移动后状态必须由其契约和实现保证。
 > - 为所有类手写五个函数；这通常比 Rule of Zero 更容易制造 bug。
 
 > [!question]- 自测：先回答再展开
@@ -183,6 +183,31 @@ public:
 
 **参考资料：** 下一步：[04-Polymorphism and Inheritance (多态与继承)](<./04-Polymorphism and Inheritance (多态与继承).md>)
 
+# 构造失败的清理次序
+
+初始化按成员声明顺序进行；后一个成员构造失败时，仅已构造完成的成员逆序析构，外围对象本身的析构函数不会运行。资源一经获取就放入成员包装，才能覆盖这条路径。
+
+```cpp
+#include <iostream>
+#include <stdexcept>
+struct Guard { ~Guard() { std::cout << "release\n"; } };
+struct Work {
+    Guard g;
+    Work() { throw std::runtime_error("fail"); }
+    ~Work() { std::cout << "work destructor\n"; }
+};
+int main() { try { Work w; } catch (const std::exception&) { std::cout << "caught\n"; } }
+```
+
+依次输出 `release`、`caught`，不输出 `work destructor`。
+
+## 验证与追问
+
+若 `Guard` 构造本身抛异常，它的析构函数会执行吗？
+
+> [!note]- 参考答案
+> 不会；自身未完成构造，但它已经完成构造的子对象仍被清理。
+
 # 考察题目
 
 ## 1. 动手题
@@ -198,3 +223,35 @@ public:
 
 > [!note]- 参考答案
 > 默认成员复制会复制句柄值，两个对象可能都认为自己拥有资源；应禁止复制或实现深复制，并定义移动后的有效状态与析构责任。
+
+## 3. 预测题
+
+```cpp
+struct Handles {
+    int* p;
+    Handles(int* q) : p(q) {}
+    ~Handles() { delete p; }
+};
+
+void f() {
+    Handles a(new int(1));
+    Handles b = a;        // A
+}
+```
+
+1. A 这一行实际调用了什么？
+2. 函数返回时会发生什么：编译期报错、运行期崩溃，还是内存泄漏？
+3. 若加上移动构造（`Handles(Handles&&) noexcept`），`f` 的行为变不变？
+
+> [!note]- 判分锚
+> A 调用编译器隐式生成的拷贝构造，只复制 `p`；两个对象析构时重复 `delete`，行为未定义，不能保证一定崩溃。第 3 问：用户声明移动构造后，隐式拷贝构造被定义为 deleted，因此原来的 `Handles b = a` 编译失败；使用 `std::move(a)` 能否安全取决于移动构造是否正确转移所有权并清空源。
+
+## 4. 迁移题
+
+把“谁负责释放”的契约搬到另外两种语言的资源管理：
+
+1. Go 用 `defer` 释放资源，和 C++ 析构的决定性差别是什么？
+2. 用 `shared_ptr` 共享所有权后，为什么“不会泄漏”这个判断是错的？
+
+> [!note]- 判分锚
+> 第 1 问要点：析构是确定时机（作用域结束），`defer` 是函数返回时执行、且循环里会积压；第 2 问要点：环形引用导致计数不到零，`weak_ptr` 才断环。只答“Go 有 GC 所以不用管”记 L1。

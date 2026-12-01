@@ -4,221 +4,172 @@ review_due:
 tags: [topic/build, topic/systems]
 ---
 
-> [!abstract] 本篇要点
-> 本文沿一条真实路径展开：C++ 源文件如何变成目标文件，链接器如何解析符号和重定位，内核与动态加载器如何把 ELF 变成进程，最终怎样进入 `main`。CPU 内部流水线只作为执行背景，不与构建流程混写。
+# 程序构建与执行
 
-# 从源文件到进程
+`g++ main.cpp -o app` 一条命令背后是四个工具和五类错误边界。**分清错误发生在哪一段，比记住编译选项更有用**：`undefined reference` 不是语法错误，`cannot open shared object` 也不是链接错误。
 
-```text
-headers + source
-       │ preprocessing
-       ▼
-translation unit
-       │ compile + optimize
-       ▼
-assembly / machine IR
-       │ assemble
-       ▼
-relocatable object (.o) ──┐
-static archives (.a) ─────┼─ link ─► executable / shared object
-shared-library metadata ──┘                    │
-                                              │ execve
-                                              ▼
-                              kernel + dynamic loader
-                                              │
-                                              ▼
-                               process image → _start → main
+## 先看它接在哪
+
+- 前置：[计算机系统总览](<./01-Computer System Overview (计算机系统总览).md>)（可执行文件与进程的分层）、[数据表示](<./02-Data Representation (数据表示).md>)（符号与地址的表示）。
+- 后续：[虚拟内存、分页与分配](<./08-Virtual Memory Paging and Allocation (虚拟内存、分页与分配).md>)（装载后地址空间如何建立）。
+
+## 一条线：从源文件到 main
+
+```mermaid
+flowchart TD
+    A[源文件 + 头文件] -->|预处理| B[翻译单元]
+    B -->|编译 + 优化| C[汇编]
+    C -->|汇编| D[可重定位目标 .o]
+    D -->|链接| E[可执行文件 ELF]
+    E -->|execve| F[内核装载 + 动态链接器]
+    F --> G[_start → main]
 ```
 
-编译器驱动（如 `g++`）会协调预处理器、编译器、汇编器和链接器。日常应优先调用驱动而不是直接调用 `ld`，因为驱动会加入正确的启动文件、运行库和平台参数。
+五个阶段对应五类错误，看到报错先定位阶段：
 
-## 五个错误边界
-
-| 阶段 | 典型问题 | 常见诊断关键词 |
+| 阶段 | 典型错误 | 关键词 |
 | --- | --- | --- |
-| 预处理 | 头文件路径、宏展开、条件编译 | `file not found`、错误宏分支 |
-| 编译 | 类型、语法、模板实例化 | `no matching function`、类型错误 |
-| 链接 | 缺少定义、多重定义、库顺序 | `undefined reference`、`multiple definition` |
-| 加载 | 找不到动态库、ABI 不兼容、权限 | `cannot open shared object`、`Exec format error` |
-| 运行 | 非法内存、异常、数据竞争 | signal、sanitizer、崩溃栈 |
+| 预处理 | 头文件找不到、宏展开异常 | `file not found` |
+| 编译 | 类型、语法、模板实例化 | `no matching function` |
+| 链接 | 缺少定义、重复定义、库顺序 | `undefined reference`、`multiple definition` |
+| 装载 | 找不到共享库、ABI 不匹配 | `cannot open shared object`、`Exec format error` |
+| 运行 | 越界、UB、数据竞争 | signal、sanitizer、崩溃栈 |
 
-# 预处理、编译与汇编
+## 翻译单元与头文件
 
-## 翻译单元
-
-一个 `.cpp` 文件经过 `#include` 展开和条件编译后形成一个**翻译单元（translation unit）**。头文件不是独立编译后再“粘进来”，而是文本包含；这解释了 include guard、`#pragma once`、ODR 和编译时间问题。
+一个 `.cpp` 经过 `#include` 文本展开与条件编译，形成一个**翻译单元**。头文件不是"单独编译后粘进来"，这解释了 include guard、`#pragma once`、ODR 与编译时间问题。
 
 ```bash
-g++ -std=c++20 -E main.cpp -o main.ii  # 只预处理
-g++ -std=c++20 -S main.cpp -o main.s   # 生成汇编
-g++ -std=c++20 -c main.cpp -o main.o   # 生成可重定位目标文件
-g++ main.o util.o -o app                # 最终链接
+g++ -std=c++20 -E main.cpp -o main.ii   # 只预处理
+g++ -std=c++20 -S main.cpp -o main.s    # 生成汇编
+g++ -std=c++20 -c main.cpp -o main.o    # 生成可重定位目标
+g++ main.o util.o -o app                # 链接
 ```
 
-编译器前端完成词法、语法、语义与模板处理；中端执行与语言规则一致的优化；后端面向目标 ISA 选择指令、分配寄存器并生成机器代码。优化级别不是简单“越高越快”：`-O2` 可能改变布局、内联和调试体验，但仍必须保持抽象机允许观察到的行为。
+## `.o` 还不是可运行程序
 
-## 汇编器输出仍不是可运行程序
-
-`.o` 包含机器指令和数据，但其中许多地址尚未确定。对外部函数的调用、全局变量地址或跨节引用会留下 relocation entry，等待链接器修正。
+目标文件里有机器指令，但外部符号的地址尚未确定，链接器靠 **relocation** 修正。查看方式：
 
 ```bash
-file main.o
-readelf -h -S -s -r main.o
-objdump -drC main.o
+readelf -h -S -r main.o      # 头、节表、重定位
+objdump -drC main.o          # 反汇编 + 重定位；-C 解 mangling
+nm -C main.o                 # 符号表（U 表示未定义）
 ```
 
-`-C` 可反解 C++ name mangling，`-r` 将 relocation 与反汇编并列展示。
+### Section 与 Segment 不是一回事
 
-# ELF、节、段与符号
+- **Section** 服务编译与链接：`.text`、`.rodata`、`.data`、`.bss`、符号表、重定位节。
+- **Segment** 服务加载：program header 描述哪些文件区域被映射成可读/可写/可执行的内存。
 
-## Section 与 Segment 解决不同问题
+`.bss` 常见以 `SHT_NOBITS` 表示——文件里不保存成片的零字节，但运行时占地址空间。
 
-- **Section（节）**主要服务编译和链接，例如 `.text`、`.rodata`、`.data`、`.bss`、symbol table 与 relocation section。
-- **Segment（段）**主要服务加载；program header 描述哪些文件区域映射为可读、可写或可执行的内存区域。
+## 静态链接、动态链接与 ABI
 
-不要把“代码段/数据段”口语混用成完全相同的概念。链接器把多个输入 section 组织成输出 section，随后按 linker script 映射到可加载 segment。
+- `.a` 是目标文件归档；链接器只抽取当前未解析符号需要的成员，因此 **库在命令行中的顺序**可能影响 GNU ld 的解析结果（被依赖者放后面）。
+- 动态可执行文件记录 `DT_NEEDED` 与解释器路径，运行时由动态链接器解析符号。
+- 共享库更新必须保持 **ABI 兼容**（符号名、调用约定、结构布局、行为），文件名相同不代表可以安全替换。
 
-| 常见 section | 内容 | 关键边界 |
-| --- | --- | --- |
-| `.text` | 机器指令 | 通常映射为可读、可执行 |
-| `.rodata` | 只读常量 | 常与代码邻近，但权限可独立 |
-| `.data` | 已初始化的可写静态存储对象 | 文件中保存初值 |
-| `.bss` | 零初始化/未显式初始化对象 | ELF 常以 `SHT_NOBITS` 表示，文件不保存同等大小的零字节 |
-| `.symtab` / `.dynsym` | 链接或动态加载所需的符号信息 | strip 后用途和保留范围不同 |
-| relocation sections | 待修正位置、符号与类型 | 目标架构相关 |
+```bash
+ldd app                 # 运行时依赖（会加载，慎用在陌生二进制上）
+readelf -dW app         # dynamic section：NEEDED / RPATH / RUNPATH
+readelf -lW app         # program headers：INTERP
+```
 
-## 符号解析和 ODR
+### PIC、GOT、PLT 与可复现构建
 
-链接器必须为引用找到合适定义。C++ 还涉及 name mangling、模板实例化、inline、weak/COMDAT 与 One Definition Rule；“头文件里定义函数一定多重定义”或“inline 只是请求内联优化”都不完整。
+PIC 是位置无关代码，常用于共享库（如 `-fPIC`）；PIE 是可重定位的可执行文件（通常编译 `-fPIE`、链接 `-pie`），为 ASLR 提供条件，ASLR 是否启用由运行环境决定。以常见 ELF ABI 为例，代码可用 PC 相对寻址；外部数据地址可经 GOT 间接获得，外部函数调用可经 PLT 跳转并由动态链接器解析 GOT 项。是否使用 PLT、何时绑定由架构、编译选项及链接器决定，不能把具体序列当成 C++ 保证。
+
+```bash
+g++ -fPIC -shared util.cpp -o libutil.so
+readelf -rW libutil.so
+objdump -dC libutil.so
+```
+
+同一源码的构建结果还受工具链版本、目标架构、选项、依赖、构建路径、时间戳和随机输入影响。可复现构建应固定工具链与依赖、隔离目录、消除或规范化非确定输入（例如支持时使用 `SOURCE_DATE_EPOCH` 和路径映射），在两个独立目录构建并逐字节比较；保存源码版本、构建参数、build ID 与调试符号供排障。固定这些输入也不自动证明所有工具均确定性。
+
+## 装载与进入 main
+
+`execve` 之后，内核建立地址空间、映射可执行文件与解释器，把控制权交给动态链接器；动态链接器完成重定位后调用入口 `_start`，由运行库初始化并调用 `main`。`main` 的返回值经运行库交给 `exit`，最终由内核回收。
+
+所以"程序从 `main` 开始"只是**源码视角**；运行时真正的入口在 `_start`。
+
+## 入口参数、弱符号与地址随机化
+
+- `main(int argc, char **argv, char **envp)` 的三个参数由运行库在 `_start` 之后准备好，不是内核直接传给 `main`。
+- 弱符号与 COMDAT：`inline` 函数、模板实例、`inline` 变量在多个翻译单元里都会生成一份，链接器按 COMDAT 规则保留一份；显式弱符号（`__attribute__((weak))`）的解析依 ELF ABI 与工具链；未定义弱符号可能解析为零，调用前必须检查，绝不是自动提供空实现。这解释了"头文件里定义函数却不报重复定义"。
+- PIE 与 ASLR：现代发行版默认生成位置无关可执行文件，装载基址随机化由内核与 `personality` 决定；这与链接期无关，属运行时行为。
+
+## 动手验证（g++ 15.3.0 / Linux 6.18.57）
 
 ```cpp
-// api.hpp
-int transform(int);          // declaration
-
-// api.cpp
-int transform(int x) {       // definition
-    return x * 2;
-}
+// util.cpp
+int util(int x) { return x * 2; }
 ```
 
-若只编译 `main.cpp` 而漏链 `api.o`，编译可成功但链接会报告 undefined reference。
-
-# 静态链接、动态链接与位置无关代码
-
-## Static archive 不等于“自动带入全部代码”
-
-`.a` 是目标文件归档。链接器通常只从归档中抽取当前未解析符号需要的成员，因此库在命令行中的顺序可能影响 GNU ld 的解析结果。
+```cpp
+// main.cpp
+#include <cstdio>
+int util(int);           // 声明：告诉编译器"有人在别处定义"
+int main() { std::printf("%d\n", util(21)); }
+```
 
 ```bash
-ar rcs libcalc.a calc.o
-g++ main.o -L. -lcalc -o app
+g++ -std=c++20 -c util.cpp -o util.o
+g++ -std=c++20 -c main.cpp -o main.o
+g++ main.o -o app                        # 故意不链接 util.o
 ```
 
-静态链接减少运行时共享库依赖，但可能让多个不同可执行文件各自包含同一库代码。由同一个可执行文件启动的多个进程，其只读文件映射仍可被内核共享，不能笼统说“静态链接的进程完全无法共享代码页”。
+实测：前两步退出码 0；第三步失败，报 `undefined reference to 'util(int)'`。
+补上 `g++ main.o util.o -o app` 后成功，运行输出 `42`。
 
-## Shared object 与 ABI
-
-动态可执行文件通常记录 `DT_NEEDED` 和动态加载器路径；运行时解析共享对象及其符号。共享库更新必须保持 ABI、symbol version 和行为兼容，不能因为文件名相同就假设可安全替换。
+再观察装载阶段的错误：
 
 ```bash
-readelf -lW app             # program headers、INTERP
-readelf -dW app             # dynamic section
-objdump -T app              # dynamic symbols
-ldd ./app                   # 仅对可信二进制使用
+ldd app                                  # 列出 libc 等依赖
 ```
 
-PIE/PIC 让代码能装载到不同地址，是现代 ASLR 的基础。编译器可能通过 GOT/PLT、PC-relative addressing 或平台特定 relocation 间接访问外部符号；具体机制由 ABI 与工具链决定。
+## 必须记住的结论（含适用条件）
 
-# 加载与进入 main
+1. **五个阶段五类错误**；报错关键词决定先查哪一步。
+2. **头文件是文本包含**；因此 ODR、include guard、编译时间都与它相关。
+3. **`.o` 仍有未解析符号**，靠链接器重定位；`undefined reference` 属链接期。
+4. **section 服务链接、segment 服务加载**，不能口语混用。
+5. **同名共享库不等于 ABI 兼容**；升级要核对符号与布局。
 
-在 Linux ELF 环境中，概念流程如下：
-
-1. 程序调用 `execve`，内核验证文件格式与执行权限。
-2. 内核依据 program headers 建立新的虚拟地址空间并映射 `PT_LOAD` segment。
-3. 若存在 `PT_INTERP`，内核先启动指定的动态加载器。
-4. 动态加载器映射依赖库、完成必要 relocation，并运行初始化代码。
-5. 控制进入 ELF entry point，通常是运行时启动代码 `_start`，而不是直接进入 `main`。
-6. 启动代码准备 `argc/argv/envp`、C/C++ runtime、构造函数等，然后调用 `main`。
-7. `main` 返回后，runtime 处理退出函数、析构与系统调用。
-
-```text
-shell
-  └─ fork/clone + execve
-       └─ kernel maps executable
-            └─ dynamic loader (if needed)
-                 └─ _start / CRT
-                      └─ main
-                           └─ exit path
-```
-
-ELF 文件中的虚拟地址不是启动前就存在的物理内存；页表、按需调页、共享映射和 copy-on-write 共同决定运行时驻留。
-
-# 构建结果为何会变化
-
-同一源码的二进制可能受以下因素影响：
-
-- 编译器版本、目标架构和 `-march/-mtune`；
-- 宏、feature flags、优化、LTO 和 sanitizer；
-- 标准库、ABI、链接器与 linker script；
-- build path、时间戳、随机种子和未固定依赖。
-
-可复现构建要求记录工具链与依赖、隔离构建目录，并尽量消除非确定输入。生产问题排查时，符号文件、build ID、编译参数和对应源码版本应作为同一组证据保存。
-
-# 实验与掌握标准
-
-建立两个源文件，逐阶段观察：
-
-```bash
-g++ -std=c++20 -O0 -g -c main.cpp -o main.o
-g++ -std=c++20 -O0 -g -c calc.cpp -o calc.o
-
-nm -C main.o
-readelf -rW main.o
-objdump -drC main.o
-
-g++ main.o calc.o -o app
-readelf -hSWlWd app
-objdump -dC app | less
-strace -f -o trace.txt ./app
-```
-
-然后完成三次故障注入：
-
-1. 漏掉 `calc.o`，解释为什么是链接错误而非编译错误。
-2. 修改共享库搜索路径，观察加载失败发生在 `main` 之前。
-3. 分别用 `-O0` 与 `-O2` 构建，比较符号、反汇编和调试栈。
+## 常见误区
 
 > [!warning] 常见误区
-> - 把 section 与运行时 segment 当成同一张表。
-> - 看到 undefined reference 就继续改头文件，而不检查链接输入和库顺序。
-> - 以为程序入口就是 `main`，忽略内核、动态加载器和 CRT。
-> - 用 `ldd` 检查来源不可信的文件；某些环境下这可能执行目标相关代码。
-> - 只保存最终二进制，不保存工具链、符号、build ID 和构建参数。
+> - 认为 `undefined reference` 是编译错误，于是去改语法。
+> - 认为 `inline` 只是"请求内联优化"，忽略它对 ODR 与链接的影响。
+> - 认为静态链接的程序"完全不共享代码页"；同一可执行文件的多个进程仍可共享只读映射。
+> - 认为程序从 `main` 开始执行；运行时入口是 `_start`。
 
-> [!summary] 本篇结论
-> 编译负责把单个翻译单元变成可重定位目标文件；链接负责跨文件符号解析、节布局和重定位；加载负责建立进程地址空间、装入解释器与共享库并转移控制。排错时先判断问题属于预处理、编译、链接、加载还是运行时，能显著缩小搜索范围。
+## 练习
 
-## 权威依据
+1. 制造一次 `undefined reference`，记录报错阶段与关键词；再说出两种修复方式。
+2. 用 `nm` 与 `readelf -r` 观察同一个 `.o`：哪些符号是未定义的，重定位节指向哪些位置？
+3. 线上程序编译通过但启动报 `cannot open shared object file`。写出两条确认命令，并说明各自排除了什么。
+
+> [!note]- 参考答案（第 1 题）
+> 链接阶段，关键词 `undefined reference`；修复：把含定义的 `.o`/库加入链接命令，或把定义放进同一翻译单元（如头文件中的 `inline`）。
+
+> [!note]- 参考答案（第 2 题）
+> `nm -C` 中 `U` 标出未定义符号；`readelf -r` 列出重定位项，指向调用点或数据引用的偏移，链接时由定义地址填充。
+
+> [!note]- 参考答案（第 3 题）
+> `ldd ./app` 看依赖能否解析；`readelf -d ./app` 看 `NEEDED` 与 `RPATH/RUNPATH`。前者排除"库缺失"，后者排除"找错路径/版本"。
+
+## 参考资料
+
+- ELF 规范（System V ABI）与 `man 5 elf`
+- GNU ld 文档（归档成员抽取与库顺序）
+- `man 1 ld.so`、`man 8 ld.so`（动态链接器与 `LD_LIBRARY_PATH`/`RPATH` 行为）
+- 实测环境：g++ 15.3.0、GNU ld、Linux 6.18.57；报错文本随工具链版本略有差异
+
+### 原文依据与学习路径
 
 - [GCC documentation](https://gcc.gnu.org/onlinedocs/gcc/)
 - [GNU Binutils documentation](https://sourceware.org/binutils/docs/)
 - [GNU ld linker scripts](https://sourceware.org/binutils/docs/ld/Scripts.html)
 - [Linux execve(2)](https://man7.org/linux/man-pages/man2/execve.2.html)
-
 下一步：[Memory Hierarchy and IO (存储层级与输入输出)](<./04-Memory Hierarchy and IO (存储层级与输入输出).md>)
-
-# 考察题目
-
-## 1. 动手题
-
-把一个 C++ 程序拆成两个源文件；分别制造“声明缺失”“未定义引用”“运行时缺共享库”，记录报错阶段与定位命令。
-
-> [!note]- 验收要点
-> 三类错误依次落在编译、链接、装载；用编译器诊断、`nm/readelf` 和动态库依赖检查定位。
-
-## 2. 机制追问
-
-程序编译通过却在启动时找不到共享库，错误落在哪个阶段？如何定位？
-
-> [!note]- 参考答案
-> 编译与链接已完成，问题发生在动态装载。检查 ELF 依赖、搜索路径与运行环境；区分编译器报错、链接器未定义符号和装载器缺库。

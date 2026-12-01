@@ -142,7 +142,7 @@ int desired = 42;
 if (value.compare_exchange_weak(expected, desired)) {
     // value == expected(=0) → value 被设置为 desired(=42)
 } else {
-    // value != expected → expected 被更新为 value 的当前值
+    // 比较不相等或虚假失败；expected 更新为本次读到的值
 }
 
 // compare_exchange_weak vs strong：
@@ -179,6 +179,43 @@ if (big.is_lock_free()) {
 ```
 
 > **关键边界**：release 与 acquire 不是任意配对就能同步。acquire 必须在同一原子对象上读到相应 release（或其 release sequence）的值，才建立 `synchronizes-with`，进而让前序普通写对后续普通读可见。
+
+# 发布关系：画出边而不是猜 CPU 顺序
+
+一个生产者一次性初始化普通数据，消费者仅在读到发布值后读取；写入、release、匹配的 acquire、读取依次形成 happens-before 链。以下固定输入 42，预期输出 `42`：
+
+```cpp
+#include <atomic>
+#include <iostream>
+#include <thread>
+int main() {
+    int data = 0;
+    std::atomic<bool> ready{false};
+    std::thread producer([&] {
+        data = 42;
+        ready.store(true, std::memory_order_release);
+    });
+    std::thread consumer([&] {
+        while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+        std::cout << data << '\n';
+    });
+    producer.join();
+    consumer.join();
+}
+```
+
+`g++ -std=c++17 -O2 -pthread -Wall -Wextra demo.cpp && ./a.out`。此示例只发布一次，发布后不再修改 `data`；反复复用同一缓冲区必须额外设计确认、所有权或双缓冲协议。若 load 改为 relaxed，普通数据读写不再有此同步边，构成 data race／未定义行为，不能靠运行结果证明安全。忙等也不保证线程调度公平；长期等待应考虑阻塞机制。
+
+## CAS 失败后做什么
+
+CAS 失败会把所见值写回 `expected`，weak 还可能在值相等时虚假失败；因此依赖旧值的 `desired` 要在每轮重算。比如初值 5，竞争者先改成 7：第一次期望 5 失败后 `expected` 变 7，下一轮目标应为 8 而不是 6。单次尝试通常用 strong；成功和失败内存序必须分别合法，失败不能使用 release 或 acq_rel。
+
+## 发布推演自测
+
+生产者写 `data=42` 后对 `flagA` release；消费者对独立的 `flagB` acquire 读到 true，再读 data，是否安全？
+
+> [!note]- 可核答案
+> 不因这两个操作建立同步：它们不在同一原子对象上。若没有其他 happens-before，普通读写冲突就是 data race；改为从 `flagA` 读取相应 release 值或 release sequence 才能用该发布链证明。
 
 # 考察题目
 

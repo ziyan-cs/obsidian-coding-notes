@@ -81,6 +81,44 @@ def test_parse_rejects_negative_port() -> None:
 > [!info]- 关联笔记
 > 通用测试证据与发布门禁见 [Testing Strategy and Evidence (测试策略与证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/01-Testing Strategy and Evidence (测试策略与证据).md>) 和 [Release Verification and Quality Gates (发布验证与质量门禁)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/07-Release Verification and Quality Gates (发布验证与质量门禁).md>)；本篇聚焦 Python 包、wheel 与交付流程。
 
+# 用可观察行为组织测试
+
+先约定输入是十进制字符串，合法端口为 1–65535；`int` 不可解析时也抛 `ValueError`。下面独立示例用标准库直接执行，不依赖 pytest；测试通过时打印一行，失败时抛出 `AssertionError`：
+
+```python
+import unittest
+
+
+def parse_port(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= 65535:
+        raise ValueError("port out of range")
+    return value
+
+
+class PortTests(unittest.TestCase):
+    def test_valid_boundaries(self):
+        self.assertEqual(parse_port("1"), 1)
+        self.assertEqual(parse_port("65535"), 65535)
+
+    def test_invalid_inputs(self):
+        for text in ("0", "65536", "abc", "-1"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_port(text)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+`int` 还接受首尾空白和正负号；如协议必须只允许 ASCII 数字，应先做严格校验并为这些输入补测试。上面和前面的 pytest 片段是教学中独立的实现；真实项目应从被测包导入同一个函数，避免只测到测试文件中的副本。
+
+## 从源码测试到制品测试
+
+源代码测试能快速发现逻辑回归，但可能碰巧导入工作区；wheel 是安装产物，sdist 是用于重建的源码归档。应在两个隔离环境分别验证：开发环境按项目所选工具和锁文件安装测试及构建依赖并运行测试，构建 wheel/sdist；另一环境只安装目标 wheel 及其声明的运行依赖，在仓库外、清除 `PYTHONPATH` 后调用 CLI，检查成功和错误退出码以及包内资源。对需要验证 sdist 的项目还应从 sdist 构建并安装。安装测试依赖可能需要包索引或预先准备好的本地 wheelhouse，锁文件也只能约束对应工具实际读取的依赖；构建隔离环境的依赖需单独管理。
+
+**自测答案：** 仓库根目录可能让源码被意外导入，掩盖包发现或资源缺失；版本范围声明允许的兼容集合，锁文件记录某次解析得到的具体版本；把文件、网络、时钟等不稳定边界注入或替换为可控实现，并保留少量真实集成测试。
+
 # 考察题目
 
 ## 1. 动手题

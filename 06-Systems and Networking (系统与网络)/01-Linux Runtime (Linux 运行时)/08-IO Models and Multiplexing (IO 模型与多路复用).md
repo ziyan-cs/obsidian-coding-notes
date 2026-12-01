@@ -33,7 +33,7 @@ epoll_wait 返回就绪 fd → 非阻塞 read/write 尽量推进 → 处理 EAGA
 
 ## 阻塞 IO
 
-**行为：** 系统调用直到操作完成才返回，调用线程在此期间挂起等待。
+**行为：** 当操作暂时不能推进时，调用可能等待；返回可能是部分数据、EOF、错误或中断，并非一定完成整个业务请求。
 
 ```c
 ssize_t n = read(fd, buf, sizeof(buf));
@@ -46,7 +46,7 @@ ssize_t n = read(fd, buf, sizeof(buf));
 
 ## 非阻塞 IO
 
-**行为：** 系统调用立即返回，操作无法完成时返回 `EAGAIN` 或 `EWOULDBLOCK`。
+**行为：** 对支持非阻塞语义的操作，不会等待数据或缓冲空间就绪；无法立即推进时可返回 `EAGAIN` 或 `EWOULDBLOCK`，但执行和拷贝仍需时间。
 
 ```c
 fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -63,7 +63,7 @@ if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 
 | 特性 | 阻塞 IO | 非阻塞 IO |
 |------|--------|----------|
-| 调用返回时机 | 操作完成后 | 立即返回 |
+| 调用返回时机 | 可能等待可推进、EOF、错误或中断 | 不等待就绪，可能部分完成或 EAGAIN |
 | 线程状态 | 挂起等待 | 继续执行 |
 | CPU 利用率 | 等待时不占 CPU | 轮询消耗 CPU |
 | 编程复杂度 | 简单 | 需处理 EAGAIN |
@@ -71,10 +71,10 @@ if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 ## 本质理解
 
 阻塞 vs 非阻塞描述的是**数据未就绪时系统调用的行为**：
-- 阻塞：**等**数据就绪才返回
-- 非阻塞：**立即返回**，告诉调用者"还没好"
+- 阻塞：未就绪时可能等待，但也可能因 EOF、错误或信号返回
+- 非阻塞：不等待数据或缓冲空间就绪；可能取得部分结果，或返回 EAGAIN/EWOULDBLOCK
 
-两者都是**同步 IO**——数据从内核到用户缓冲区的拷贝由用户线程自己完成，需要等待拷贝结束。
+这里的 `read` 两者都是**同步 IO**：调用返回时给出本次结果；复制通常由内核执行，调用方等待本次调用返回。
 
 > [!tip]- **工程要点**：非阻塞 IO 本身不提升性能，它的价值是和 IO 多路复用配合时让单个线程管理大量 fd。纯轮询非阻塞 IO（一直 read 检查 EAGAIN）反而更浪费 CPU。
 
@@ -124,13 +124,13 @@ FD_SET(fd, &rfds);
 
 struct timeval tv = {5, 0};  // 5s 超时
 int ret = select(fd + 1, &rfds, NULL, NULL, &tv);
-if (FD_ISSET(fd, &rfds)) {
+if (ret > 0 && FD_ISSET(fd, &rfds)) {
     // 可读
 }
 ```
 
 **缺点：**
-- 单个进程监听 fd 上限 1024（FD_SETSIZE）
+- glibc 的 `fd_set` 通常只能表示小于 `FD_SETSIZE`（常见为 1024）的 fd 编号；这不是进程可打开 fd 数的上限
 - 每次调用需将 fd_set 从用户态拷贝到内核态
 - 内核遍历所有 fd 检查事件，O(n)
 - 修改后的 fd_set 需要重新初始化
@@ -143,7 +143,7 @@ fds[0].fd = fd;
 fds[0].events = POLLIN;
 
 int ret = poll(fds, 1, 5000);  // 5s 超时
-if (fds[0].revents & POLLIN) {
+if (ret > 0 && (fds[0].revents & POLLIN)) {
     // 可读
 }
 ```
@@ -171,4 +171,41 @@ if (fds[0].revents & POLLIN) {
 非阻塞 I/O 是否等于异步 I/O？epoll 告知可读后还需做什么？
 
 > [!note]- 参考答案
-> 非阻塞调用立即返回而不等待，异步通常表示完成由系统稍后通知；epoll 只报告就绪，应用仍需执行读写并处理 EAGAIN、部分数据和关闭。
+> 非阻塞调用不等待就绪，但执行本身仍需时间；异步通常表示完成由系统稍后通知；epoll 只报告就绪，应用仍需执行读写并处理 EAGAIN、部分数据和关闭。
+
+# 可运行实验：就绪不等于完整消息
+
+使用本地管道模拟字节流：先写半条，`poll` 报可读后只读到已提供的两字节；继续读得到 `EAGAIN`，写入余下部分后才拼成完整消息。这里没有启动网络服务，不能据此推断网络延迟或吞吐。
+
+```c
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    (void)argv;
+    int p[2]; char b[5] = {0};
+    if (pipe(p) == -1) { perror("pipe"); return 1; }
+    int flags = fcntl(p[0], F_GETFL);
+    if (flags == -1 || fcntl(p[0], F_SETFL, flags | O_NONBLOCK) == -1) { perror("fcntl"); return 1; }
+    if (write(p[1], "ab", 2) != 2) { perror("write"); return 1; }
+    struct pollfd f = { .fd = p[0], .events = POLLIN };
+    if (poll(&f, 1, 1000) != 1 || !(f.revents & POLLIN)) return 1;
+    if (read(p[0], b, 2) != 2) return 1;
+    if (argc > 1) { puts("readable is not a complete frame"); close(p[0]); close(p[1]); return 2; }
+    char x;
+    if (read(p[0], &x, 1) != -1 || (errno != EAGAIN && errno != EWOULDBLOCK)) return 1;
+    puts("partial=ab; then EAGAIN");
+    if (write(p[1], "cd", 2) != 2 || read(p[0], b+2, 2) != 2) return 1;
+    printf("frame=%s\n", b);
+    close(p[0]); close(p[1]); return strcmp(b, "abcd") != 0;
+}
+```
+
+`cc -std=c11 -Wall -Wextra demo.c -o demo && ./demo` 输出 `partial=ab; then EAGAIN` 和 `frame=abcd`；`./demo bad` 输出警告并以 2 退出。生产代码仍须处理短读写、`EINTR`、EOF 和超时；例子中的两次短字符串写入仅用于可控实验。
+
+> [!question]- 自测：select、poll、epoll 的关注集合放在哪里？
+> select 每次传 fd_set 且返回时修改它；poll 每次传 pollfd 数组并写回 revents；Linux epoll 用 epoll_ctl 在内核维护 interest list，epoll_wait 取就绪事件。复杂度和性能取决于就绪比例与操作负载，不能只看一个 O 符号。

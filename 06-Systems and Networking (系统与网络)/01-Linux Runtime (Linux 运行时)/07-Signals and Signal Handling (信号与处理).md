@@ -27,7 +27,7 @@ tags: [topic/reliability, topic/systems]
 | 程序崩溃     | SIGSEGV   | 11    | Core dump | 非法内存访问；定向到出错线程 |
 |          | SIGABRT   | 6     | Core dump | `abort()` 调用    |
 |          | SIGFPE    | 8     | Core dump | 除零 / 浮点错误       |
-| 进程管理     | SIGCHLD   | 17    | 忽略        | 子进程状态改变         |
+| 进程管理     | SIGCHLD   | 17    | 默认忽略（不等同显式 SIG_IGN 的回收语义）        | 子进程状态改变         |
 | 网络 / IO  | SIGPIPE   | 13    | 终止        | 向已关闭管道写入        |
 | 定时 / 自定义 | SIGALRM   | 14    | 终止        | `alarm()` 定时器到期 |
 |          | SIGUSR1/2 | 10/12 | 终止        | 用户自定义信号         |
@@ -170,3 +170,35 @@ int main() {
 
 > [!note]- 参考答案
 > 许多库调用不是 async-signal-safe，可能重入或死锁；处理器只做安全的最小通知，实际清理交由正常线程或事件循环完成。
+
+# 可运行实验：屏蔽后同步接收
+
+先屏蔽再发给当前进程：信号处于 pending，`sigwait` 消费它，后续输出在普通控制流中完成。负例发送未加入等待集的信号前先拒绝，以免进程按默认行为终止或永久等待。
+
+```c
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) { puts("refuse signal outside wait set"); return 2; }
+    sigset_t set; int sig, e;
+    if (sigemptyset(&set) || sigaddset(&set, SIGUSR1)) { perror("sigset"); return 1; }
+    e = pthread_sigmask(SIG_BLOCK, &set, NULL);
+    if (e) { fprintf(stderr, "mask: %s\n", strerror(e)); return 1; }
+    if (kill(getpid(), SIGUSR1) == -1) { perror("kill"); return 1; }
+    e = sigwait(&set, &sig);
+    if (e) { fprintf(stderr, "sigwait: %s\n", strerror(e)); return 1; }
+    puts(sig == SIGUSR1 ? "received SIGUSR1" : "unexpected signal");
+    return sig != SIGUSR1;
+}
+```
+
+`cc -std=c11 -Wall -Wextra -pthread demo.c -o demo && ./demo` 输出 `received SIGUSR1`；`./demo bad` 输出拒绝信息并返回 2。此实验只有一个线程；在真实多线程程序中须在创建工作线程前屏蔽，且不能靠 `sigwait` 接收发往其他特定线程的线程定向信号。
+
+> [!question]- 自测：连续发送两次标准信号必然收到两次吗？
+> 不保证：同一标准信号待决时可能合并；可靠任务计数应使用队列等机制。实时信号有不同排队规则和资源限制。

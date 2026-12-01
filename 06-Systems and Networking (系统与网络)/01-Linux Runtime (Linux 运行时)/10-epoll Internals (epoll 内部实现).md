@@ -14,7 +14,7 @@ tags: [topic/networking, topic/systems]
 select 是最早的 IO 多路复用接口，核心缺陷源于其数据结构：
 
 ```
-select 的 fd_set 是位图（bitmap），最多 1024 个 fd
+select 的 fd_set 是位图（bitmap）；glibc 的 FD_SETSIZE 通常为 1024，不能对超出范围的 fd 使用 FD_SET
 每次调用需从用户态拷贝全部 fd_set 到内核态
 内核线性扫描所有 fd 检查就绪状态
 返回时内核改写 fd_set，用户态需重新遍历所有 fd
@@ -33,8 +33,8 @@ FD_SET(fd2, &readfds);
 // ...每次 select 调用都做一次 O(n) 拷贝
 
 int ret = select(max_fd + 1, &readfds, NULL, NULL, NULL);
-// 返回后遍历 0..max_fd — O(n) 扫描全部
-for (int i = 0; i <= max_fd; i++) {
+// 仅成功返回时检查集合；ret == -1 时检查 errno
+for (int i = 0; ret > 0 && i <= max_fd; i++) {
     if (FD_ISSET(i, &readfds)) {
         // 处理 fd i
     }
@@ -62,7 +62,7 @@ epoll Instance (struct eventpoll):
 │  │                          │  │  into rdllist            │ │
 │  │                          │  │  epoll_wait directly     │ │
 │  │                          │  │  retrieves from list     │ │
-│  │                          │  │  → O(k) where k = ready  │ │
+│  │                          │  │  → 返回至多 maxevents 项 │ │
 │  └──────────────────────────┘  └──────────────────────────┘ │
 └─────────────────────────────────────────────────────────────┘
 
@@ -82,7 +82,7 @@ Key Advantage:
 | 注册方式 | 每次调用重新传入 | 每次调用重新传入 | epoll_ctl 一次注册 |
 | 用户→内核数据传递 | 每次传入集合 | 每次传入数组 | 注册变更经 `epoll_ctl`；`epoll_wait` 仍需把返回事件写入用户缓冲区 |
 | 等待与结果获取 | 检查指定范围 | 检查传入数组 | 从 ready list 取至多 `maxevents` 个结果，不能笼统写成 O(1) |
-| 就绪获取 | O(n) — 遍历全部 | O(n) — 遍历全部 | O(k) — 仅遍历就绪 fd |
+| 就绪获取 | 扫描指定 fd 范围 | 扫描传入数组 | 返回事件至少要处理 O(k)，内部还有检查与同步成本 |
 | 触发模式 | 仅水平触发 | 仅水平触发 | LT + ET |
 
 # 回调机制详解
@@ -102,12 +102,12 @@ Key Advantage:
 
 3. epoll_wait 返回：
    - 直接将 rdllist 中的事件拷贝到用户态 events 数组
-   - 时间复杂度 O(k)，k = 就绪事件数
+   - 返回 k 项至少要处理 O(k)；内部检查和同步另有成本
 ```
 
 # 就绪事件如何返回用户态
 
-内核维护关注集合与就绪集合；epoll_wait 将就绪事件返回到用户提供的 events 缓冲区。epoll 不以 mmap 共享用户态/内核态事件区作为其机制——就绪事件经 copy_to_user 拷入用户空间，代价 O(k)（k 为就绪事件数）。
+内核维护关注集合与就绪集合；epoll_wait 将就绪事件返回到用户提供的 events 缓冲区。epoll 不以 mmap 共享用户态/内核态事件区作为其机制——就绪事件经 copy_to_user 拷入用户空间，返回 k 项至少有 O(k) 的输出工作；内部检查、锁与并发使总成本不止这一项。
 
 # 性能模型：关注集合与本次就绪数
 
@@ -146,3 +146,32 @@ epoll:       本轮至多返回 50 个事件，用户态逐项处理
 
 > [!note]- 参考答案
 > 注册、删除和就绪处理都有数据结构与活跃连接成本；回调、用户态处理和数据拷贝也未消失。应按具体操作与负载比较 select/poll/epoll。
+
+# 可复现实验：返回容量与就绪集合
+
+创建三个就绪 pipe，但每次最多取一个事件。检查三次取到不同 fd；这展示返回批次限制，不证明内核任何操作的渐近复杂度，也不是性能基准。
+
+```python
+import os, select
+pipes = [os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC) for _ in range(3)]
+ep = select.epoll()
+try:
+    for r, w in pipes:
+        ep.register(r, select.EPOLLIN)
+        os.write(w, b'x')
+    seen = set()
+    for _ in range(3):
+        events = ep.poll(0, 1)
+        assert len(events) == 1
+        fd, flags = events[0]
+        assert flags & select.EPOLLIN
+        seen.add(fd)
+    assert seen == {r for r, _ in pipes}
+    print('ready=3 batch_limit=1 distinct=', len(seen))
+finally:
+    ep.close()
+    for r, w in pipes:
+        os.close(r); os.close(w)
+```
+
+反例：`maxevents=1` 时一次等待不等于返回所有就绪项；LT 未读尽可能在之后再次出现。多次等待的轮转是 Linux 文档描述的避免饥饿行为，不意味着并发变化下事件顺序固定。

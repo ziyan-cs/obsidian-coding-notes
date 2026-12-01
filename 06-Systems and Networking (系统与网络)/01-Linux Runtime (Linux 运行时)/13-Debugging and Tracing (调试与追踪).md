@@ -98,7 +98,7 @@ perf record -e cache-misses ./prog   # 专门分析缓存未命中
 perf stat -e cycles,instructions,branch-misses ./prog
 ```
 
-**perf stat 输出解读：**
+**perf stat 输出解读（示意数据，非本机实测）：**
 ```
 Performance counter stats for './prog':
    1,234,567,890      cycles                    #  2.5 GHz
@@ -122,7 +122,7 @@ Performance counter stats for './prog':
 4. perf report              → 分析代码路径
 5. 只有怀疑系统调用等待/错误时，限时使用 strace 并说明观测开销
 6. 如果热点在用户态 → 优化算法/数据结构
-   如果热点在内核态 → 减少系统调用/优化 IO 模式
+   如果热点在内核态 → 先定位具体内核路径，再针对瓶颈验证是否调整调用次数或 IO 模式
 ```
 
 ```
@@ -158,3 +158,23 @@ Performance counter stats for './prog':
 
 > [!note]- 参考答案
 > strace 看系统调用与等待，gdb 看线程栈和变量，perf 采样 CPU 热点；先明确是阻塞、崩溃还是耗 CPU，再选工具和证据。
+
+> 相关：[[01-Problem Solving and Debugging (问题求解与调试)]] · [[02-Debugging and Failure Localization (调试与故障定位)]]
+
+# 可复现实验：用 errno 收窄故障
+
+将下面完整程序保存为 `trace_demo.py`，先直接运行，再在允许 ptrace 的 Linux 环境执行 `strace -e trace=openat python3 trace_demo.py`。程序会验证不存在的路径并输出 `ENOENT`；追踪中应能看到针对该路径的 `openat` 失败。启动时其他 `openat` 与目标调用应按路径区分。追踪被安全策略禁用时应报告限制，而不是把没有轨迹当作没有系统调用。
+
+```python
+import errno, os, tempfile
+with tempfile.TemporaryDirectory() as d:
+    target = os.path.join(d, 'definitely_missing')
+    try:
+        os.open(target, os.O_RDONLY)
+        raise AssertionError('预期打开失败')
+    except OSError as e:
+        assert e.errno == errno.ENOENT
+        print('missing=ENOENT path=' + target)
+```
+
+反例自测：`openat` 返回 ENOENT 是否足以证明权限不足？答：不能；它表示路径或路径中的组成部分不存在等情况，权限不足通常是 EACCES，仍需结合实际 errno、路径与运行环境。

@@ -57,6 +57,75 @@ service 返回领域错误，不返回 HTTP status。handler 使用 `errors.Is/A
 
 **参考资料：** 下一步：[03-API Lifecycle and Graceful Shutdown (服务生命周期)](<./03-API Lifecycle and Graceful Shutdown (服务生命周期).md>)
 
+# 完整示例：输入边界与失败路径
+
+下面可保存为 `boundary_test.go`，在空目录运行 `GO111MODULE=off go test -v`（仅标准库）。这是一份教学用 handler：业务调用用计数器代替；测试同时断言错误输入不会触发写入。第二次 decode 也要保留 `MaxBytesError`，否则首个 JSON 后面过长的尾随内容会被误判成 400。
+
+```go
+package boundary
+
+import (
+    "encoding/json"
+    "errors"
+    "io"
+    "net/http"
+    "net/http/httptest"
+    "strings"
+    "testing"
+)
+
+type input struct { Title string `json:"title"` }
+func decode(w http.ResponseWriter, r *http.Request) (input, error) {
+    r.Body = http.MaxBytesReader(w, r.Body, 32)
+    d := json.NewDecoder(r.Body)
+    d.DisallowUnknownFields()
+    var v input
+    if err := d.Decode(&v); err != nil { return v, err }
+    var extra any
+    if err := d.Decode(&extra); err != io.EOF {
+        if err == nil { return v, errors.New("multiple JSON values") }
+        return v, err
+    }
+    return v, nil
+}
+func handler(writes *int) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        v, err := decode(w, r)
+        if err != nil {
+            var tooLarge *http.MaxBytesError
+            if errors.As(err, &tooLarge) { http.Error(w, "too large", 413); return }
+            http.Error(w, "invalid JSON", 400); return
+        }
+        if strings.TrimSpace(v.Title) == "" { http.Error(w, "title required", 400); return }
+        *writes++ // 仅测试示例；生产并发共享状态需要同步
+        w.WriteHeader(http.StatusCreated)
+    }
+}
+func TestBoundary(t *testing.T) {
+    cases := []struct { name, body string; status, writes int }{
+        {"ok", `{"title":"go"}`, 201, 1},
+        {"unknown", `{"titel":"go"}`, 400, 0},
+        {"second value", `{"title":"go"} {}`, 400, 0},
+        {"missing", `{}`, 400, 0},
+        {"oversized", `{"title":"` + strings.Repeat("x", 40) + `"}`, 413, 0},
+        {"oversized trailing", `{"title":"go"}` + strings.Repeat(" ", 40), 413, 0},
+    }
+    for _, tc := range cases { t.Run(tc.name, func(t *testing.T) {
+        writes := 0
+        w := httptest.NewRecorder()
+        handler(&writes).ServeHTTP(w, httptest.NewRequest("POST", "/todos", strings.NewReader(tc.body)))
+        if w.Code != tc.status || writes != tc.writes { t.Fatalf("got status=%d writes=%d", w.Code, writes) }
+    }) }
+}
+```
+
+此例的 `http.Error` 是纯文本，只演示状态与边界；生产 JSON API 应使用统一 JSON responder。`DisallowUnknownFields` 不检查必填字段或授权，也不会阻止重复 JSON 对象键；对重复键有安全要求时须另行明确策略并验证。
+
+## 自测：认证通过即可操作任意 ID 吗？
+
+> [!note]- 答案
+> 不可以。认证只确认主体；还要在 service 或受控数据访问边界检查该主体对目标对象的操作权限。是否以 404 隐藏资源存在性由安全策略和契约决定。
+
 # 考察题目
 
 ## 1. 动手题

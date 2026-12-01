@@ -29,6 +29,8 @@ Pending Pod
 
 看到 `Pending` 时先读 Pod events 和 scheduler reason。`Insufficient cpu`、未满足 affinity、未绑定 PVC、不可容忍 taint 的处置完全不同，不能统一靠“加节点”解决。
 
+例：节点可分配 CPU 为 2 核，已调度 Pod 的 CPU requests 合计 1.7 核，新 Pod 请求 0.5 核；即使当前监控显示 CPU 空闲，按请求合计 2.2 核也不能放入该节点。若另有节点满足所有约束则可以调度到那里。请求不是实时使用上限，空闲资源允许使用超过 request；实际调度还涉及 init container、Pod overhead 和版本特性等，不能只做简单容器求和。[资源管理](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
+
 # requests、limits 与驱逐
 
 CPU 是可压缩资源：达到 CPU limit 时通常表现为 throttling；内存不可压缩，超过容器限制可能触发 OOM kill。节点整体资源紧张时，kubelet 还会根据 eviction signal 和 QoS 等因素驱逐 Pod。
@@ -73,7 +75,7 @@ spec:
       storage: 1Gi
 ```
 
-创建后先看 `kubectl get pvc demo-data` 是否 Bound，再用 `kubectl describe pvc demo-data` 查 provisioner 与事件。`ReadWriteOnce` 是卷可由**一个节点**读写挂载的访问模式，不等于“同一时间只有一个 Pod 能写”；数据库仍要自己保证文件/事务并发安全。删除 PVC 前先查 PV 的 `persistentVolumeReclaimPolicy`，避免把实验删除步骤误用于重要数据。
+创建后先看 `kubectl get pvc demo-data` 与 `kubectl describe pvc demo-data` 的状态和事件，并查看对应 StorageClass 的绑定模式与 provisioner。若 StorageClass 使用 `WaitForFirstConsumer`，PVC 会等待使用它的 Pod 参与调度后才绑定或供给；没有消费 Pod 时 Pending 可以是正常现象。使用 `Immediate` 时通常较早绑定，但仍可能失败。详见 [StorageClass 绑定模式](https://kubernetes.io/docs/concepts/storage/storage-classes/#volume-binding-mode)。`ReadWriteOnce` 是卷可由**一个节点**读写挂载的访问模式，不等于“同一时间只有一个 Pod 能写”；数据库仍要自己保证文件/事务并发安全。删除 PVC 前先查 PV 的 `persistentVolumeReclaimPolicy`，避免把实验删除步骤误用于重要数据。
 
 若需要 Kubernetes 层面的单 Pod 挂载约束，了解 `ReadWriteOncePod` 及其 CSI/版本前提；它也不替代应用级数据一致性。[Kubernetes PV 访问模式](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes)
 
@@ -116,3 +118,12 @@ Pod 长期 Pending 与运行后 OOMKilled，各自先看什么？
 
 > [!note]- 参考答案
 > Pending 查资源请求、节点约束、污点、卷绑定和调度事件；OOMKilled 查容器内存限制、实际峰值和应用分配。requests 与 limits 作用不同。
+
+## 3. 判断题：PVC 与 OOM
+
+PVC 使用 `WaitForFirstConsumer` 且尚无使用它的 Pod，Pending 是否一定是故障？容器曾 OOMKilled 是否一定需要加 limit？
+
+> [!note]- 参考答案
+> 不是：延迟绑定模式下等待消费 Pod 是预期行为，创建 Pod 后还须结合调度和事件判断。OOM 可能来自峰值、泄漏、限制或节点级压力；先看终止状态、内存指标和节点证据，修复原因后再根据负载调整。
+
+> 相关：[[02-GPU Scheduling Containers and Multi Tenancy (GPU 调度、容器与多租户)]]

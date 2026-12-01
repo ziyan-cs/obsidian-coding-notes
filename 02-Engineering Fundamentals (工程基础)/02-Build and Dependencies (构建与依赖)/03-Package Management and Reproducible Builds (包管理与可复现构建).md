@@ -78,6 +78,26 @@ application
 
 回滚应用不一定能回滚数据迁移；切换静态/动态库也可能改变运行期查找路径。发布记录应关联源码提交、依赖图、制品摘要和部署环境。
 
+# 对照实验：相同输入不等于已经证明跨环境复现
+
+在一个空目录运行下例；它比较同一台机器上两个不同构建目录的产物，用来练习摘要核对，并非两台独立机器的复现证明。需要支持 `-ffile-prefix-map` 的 GCC 或 Clang 以及 `sha256sum`：
+
+```bash
+mkdir -p one two
+printf '#include <stdio.h>\nint main(void) { puts("hello"); return 0; }\n' > one/main.c
+cp one/main.c two/main.c
+cc -O2 -ffile-prefix-map="$PWD/one"=. one/main.c -o one/app
+cc -O2 -ffile-prefix-map="$PWD/two"=. two/main.c -o two/app
+./one/app
+./two/app
+sha256sum one/app two/app
+cmp one/app two/app
+```
+
+两个程序应均输出 `hello`；`cmp` 退出码为 0 才表示本次字节相同，摘要应一致。若不同，先记录 `cc --version`、链接器、系统及命令，再比较构建路径、时间戳、build ID、调试信息等；`-ffile-prefix-map` 只覆盖编译器支持的路径映射，不保证所有工具都消除路径或保证跨平台一致。实验没有锁定系统头文件、链接器或基础镜像，也没有建立独立信任域，不能由一次匹配推断真实发布制品可复现。
+
+自测时有意在源码中打印 `__TIME__`，错开两次编译时间再比较，观察可能出现的差异；不要把它用于需要可复现的正式制品。`SOURCE_DATE_EPOCH` 只有被各构建工具实际支持和采用时才有作用，不是万能开关。
+
 # 检查理解
 
 1. 为什么仅固定依赖版本不足以保证制品 hash 一样？

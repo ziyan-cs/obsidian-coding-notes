@@ -180,6 +180,34 @@ bool readMessage(int fd, std::vector<char>& out) {
 |长度头部|自定义二进制协议|适合变长消息|须校验长度并累计读满|
 |TLV|需要扩展字段的二进制协议|可扩展字段类型|须定义类型、长度及未知字段规则|
 
+# 可运行实验：分段、合并和拒绝超长帧
+
+Python 3 模拟接收端增量解析，长度为 4 字节大端，体长上限 8 字节；逐字节输入及多帧合并应得到同一结果，超长头部必须拒绝。真实 socket 仍需处理 EOF、超时和非阻塞读写。
+
+```python
+import struct
+class Parser:
+    def __init__(self): self.buf = bytearray()
+    def feed(self, data):
+        self.buf.extend(data); out = []
+        while len(self.buf) >= 4:
+            n = struct.unpack('!I', self.buf[:4])[0]
+            if n > 8: raise ValueError('frame too large')
+            if len(self.buf) < 4 + n: break
+            out.append(bytes(self.buf[4:4+n])); del self.buf[:4+n]
+        return out
+wire = b''.join(struct.pack('!I', len(x)) + x for x in (b'hi', b'bye'))
+p = Parser(); parts = []
+for b in wire: parts.extend(p.feed(bytes([b])))
+print('split:', parts)
+print('combined:', Parser().feed(wire))
+try: Parser().feed(struct.pack('!I', 9))
+except ValueError as e: print('rejected:', e)
+else: raise AssertionError('oversize accepted')
+```
+
+该演示调用方应限制单次输入及总缓冲预算；生产实现还须限制处理时间。消息体不完整时 `feed` 暂不输出，调用方需在 EOF 时检查残留并报告截断。
+
 # 考察题目
 
 ## 1. 动手题
@@ -195,3 +223,23 @@ bool readMessage(int fd, std::vector<char>& out) {
 
 > [!note]- 参考答案
 > TCP 只保证有序字节流，不保留应用消息边界；接收端必须按长度、分隔符或固定格式增量解析，并限制非法长度与缓冲增长。
+
+## 3. 预测题
+
+对端连续两次 `send`：`"hello"`、`"world"`。你的循环每次 `read(buf, 4096)`。
+
+1. 一次 `read` 能保证正好读到 5 字节吗？可能读到哪些情况？
+2. 长度前缀方案里，只读到一半帧时缓冲区该处于什么状态？
+
+> [!note]- 判分锚
+> 不能保证——可能读到 `"hellowor"`、`"ld"`，也可能分开到；必须“累积到完整帧再解析”。长度前缀要保留已读半帧、下次继续拼，并且**校验长度上限**（防恶意长度把内存吃光）。答“TCP 保证一次 send 对应一次 recv”记 L1。
+
+## 4. 迁移题
+
+把同一条“边界由应用层定义”搬到 HTTP：
+
+1. `Content-Length` 与 `chunked` 各自怎么给出边界？哪个不需要先知道总长？
+2. 在 ET 模式下读到半帧就返回事件循环，会出什么问题？
+
+> [!note]- 判分锚
+> `Content-Length` 给字节数，`chunked` 用分块长度 + 结束块、不需要预先知道总长；ET 下不能保证未读完的残留数据自身再次触发通知，后续新数据等事件可能产生通知；通常应将非阻塞 fd 读到 `EAGAIN`，若因预算提前停止则需自行重新调度。只说“HTTP 有头部”记 L1。

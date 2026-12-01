@@ -83,3 +83,33 @@ Fuzz target 应快速、确定、无外部副作用，并具有可判断的 orac
 
 > [!note]- 参考答案
 > 先定义性质或不变量，如不崩溃、往返一致或输出范围；保存能复现失败的种子并最小化，集成测试补真实依赖与协议行为。
+
+# 跟做：好性质、坏实现与回归
+
+保存为 `test_properties.py`，安装 pytest 与 hypothesis 后运行 `python -m pytest -q test_properties.py`。这个完整示例同时验证排序不改变元素多重集和结果单调；故意错误的 `bad_sort` 反例被 `pytest.raises` 捕获，所以整个测试应通过，不代表坏实现正确。
+
+```python
+from collections import Counter
+import pytest
+from hypothesis import given, strategies as st
+
+def bad_sort(items: list[int]) -> list[int]:
+    return sorted(set(items))
+
+@given(st.lists(st.integers(), max_size=40))
+def test_sort_contract(items):
+    result = sorted(items)
+    assert result == sorted(result)
+    assert Counter(result) == Counter(items)
+
+def test_duplicate_counterexample():
+    with pytest.raises(AssertionError):
+        assert Counter(bad_sort([1, 1])) == Counter([1, 1])
+```
+
+仅检查单调会漏掉重复元素丢失；只验证幂等也可能接受恒定输出。Hypothesis 通常会保存并缩减失败样本，数据库与执行环境可变化，关键反例应显式写入版本控制的回归测试。固定 seed 有助排查但不能代替记录版本、策略和失败输入。非法输入的预期应是受控拒绝或明确结果，不是禁止所有异常；例如 JSON 解码错误本身可属正常拒绝。
+
+> [!question]- 自测与答案
+> 假实现总返回空列表，为什么幂等性质可能通过？如何补充？
+>
+> 空列表再次处理仍为空；再断言输出与输入的元素多重集相同，并保留 `[1, 1]` 这样的具体回归例。集成测试另行验证真实文件或协议，性质测试不能替代。

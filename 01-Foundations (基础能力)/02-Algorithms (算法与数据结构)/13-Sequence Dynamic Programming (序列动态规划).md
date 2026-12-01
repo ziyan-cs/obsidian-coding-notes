@@ -4,122 +4,188 @@ review_due:
 tags: [topic/algorithms]
 ---
 
-> [!abstract] 本篇要点
-> 区分子序列与连续子数组，掌握 LIS、LCS、编辑距离和回文子序列的状态设计，并理解长度、方案和路径恢复是不同输出。
+# 序列动态规划
 
-# 先区分连续性
+序列 DP 的分水岭是“能不能跳过元素”：能跳过，就要在“前 i 个”与“以 i 结尾”之间选定语义；不能跳过，问题已变成子数组或子串。下面用 LIS、LCS、编辑距离与回文子序列说明状态如何决定转移方向与复杂度，以及求长度与恢复路径为何是两种工程量。
 
-- **子数组/子串**必须连续，常使用滑动窗口、前缀和、Kadane 或“以当前位置结尾”的 DP。
-- **子序列**只保持相对顺序，可以跳过元素，常用“前 i 个元素”或“以 i 结尾”的 DP。
+## 先看它接在哪
 
-仅凭题名里有“序列”无法选算法；还要确认是否连续、是否允许重排、是否求长度还是恢复具体序列。
+前置是[一维动态规划](<./10-One Dimensional Dynamic Programming (一维动态规划).md>)的状态语义与[区间动态规划](<./12-Interval Dynamic Programming (区间动态规划).md>)的区间填写顺序；tails 的二分还依赖[二分查找](<./07-Binary Search (二分查找).md>)里 `lower_bound` 的前提。
 
-# 最长递增子序列 LIS
+## 子序列与子数组：先定连续性
 
-## 二次 DP
+子数组与子串必须连续，子序列只保持相对顺序。前缀状态丢掉了“最后选中的是谁”。LCS 与编辑距离不关心它，“前 i 个”够用；LIS 关心，因为能否接上 `a[i]` 取决于当前末项，前缀里没有这个信息，常用下标 i 承担“结尾”语义；子数组更严，`a[i]` 必须入选。
 
-令 `dp[i]` 为**以 `a[i]` 结尾**的 LIS 长度：
+| 类型 | 状态语义 | 中断时 |
+| --- | --- | --- |
+| 子数组/子串 | 以 i 结尾且必含 i | 依具体问题决定重开或归零 |
+| 子序列（前缀） | 前 i 个元素 | 跳过，状态不变 |
+| 子序列（结尾） | 以 i 结尾且必含 i | 取合法前驱最优 |
 
-```text
-dp[i] = 1 + max(dp[j])，其中 j < i 且 a[j] < a[i]
-```
+## LIS：以 i 结尾的二次 DP
 
-答案是所有 `dp[i]` 的最大值，不一定在最后位置。时间 `O(n²)`；记录使转移成立的前驱即可恢复一条 LIS。
+令 `dp[i]` 为以 `a[i]` 结尾的最长严格递增子序列长度：
 
-## `O(n log n)` 的 tails
+$$dp[i] = 1 + \max\{\,dp[j] \mid j < i,\ a[j] < a[i]\,\}$$
+
+无合法前驱时取 1。答案是 $\max_i dp[i]$ 而非 `dp[n-1]`——最长的那条未必结束在末尾。时间 $O(n^2)$、空间 $O(n)$；恢复序列再加 `pre[i]` 记前驱，从答案位置倒推。
+
+## tails：贪心加二分压到 $O(n\log n)$
+
+对每个长度只关心能取到的最小结尾：结尾越小，后面可接的元素越多，绝不会更差。于是 `tails[k]` 记长度 `k+1` 的递增子序列的最小末项；新元素 `x` 替换第一个不小于它的位置，找不到就追加。
+
+`tails` 严格递增：长度 `k+1` 的序列前 `k` 项已构成长度 `k` 的递增子序列，末项小于 `tails[k+1]`，而 `tails[k]` 又是该长度的最小末项。有序才允许二分；严格递增用 `lower_bound`，非递减用 `upper_bound`。
+
+`tails` 通常不是真实子序列：替换只把某位置改小，留下值的原下标顺序可能已错乱，恢复要另记层级与前驱。两版复杂度：二次 DP 为 $O(n^2)$ 时间、$O(n)$ 空间；tails 为 $O(n\log n)$ 时间、$O(n)$ 空间，省掉的是枚举前驱，不是状态数。
+
+## LCS：前缀二维状态
+
+`dp[i][j]` 为 `a` 前 `i` 个字符与 `b` 前 `j` 个字符的 LCS 长度。字符相等时 `dp[i][j] = dp[i-1][j-1] + 1`，否则取 `max(dp[i-1][j], dp[i][j-1])`，第 0 行第 0 列为 0。
+
+时间 $O(mn)$；完整表空间 $O(mn)$，只求长度可压成一维 $O(\min(m,n))$。恢复从 `(m,n)` 回溯：相等向左上，否则走向值更大的邻居。滚动版丢了历史行，故长度与路径是两种工程量。
+
+最长公共**子串**只差一处：字符不等时归零而不取 max，连续段打断后不能继承前缀。两处混写会在“有公共字符但不连续”的用例上偏大。
+
+## 编辑距离：三种操作对应三个方向
+
+`dp[i][j]` 是把 `s` 前 `i` 个字符改成 `t` 前 `j` 个字符的最少操作数，边界 `dp[i][0]=i`、`dp[0][j]=j`。相等时免费继承 `dp[i-1][j-1]`，否则取三者最小加一：`dp[i-1][j]` 删除 `s[i-1]`，`dp[i][j-1]` 插入 `t[j-1]`，`dp[i-1][j-1]` 替换。
+
+时间 $O(mn)$，空间 $O(mn)$，滚动后 $O(\min(m,n))$；输出编辑脚本可保留完整表回溯，或记方向。成本不等价或允许相邻转置时转移要重写；按字节比较得到的是字节距离，中文文本可先按码点切分；用户感知字符还可能需要按字素簇分割。
+
+## 回文子序列：区间状态
+
+`dp[l][r]` 是区间 `s[l..r]` 内最长回文子序列长度。单字符为 1，空区间（`l > r`）为 0；两端相等时 `dp[l][r] = dp[l+1][r-1] + 2`，否则取 `max(dp[l+1][r], dp[l][r-1])`。
+
+可按区间长度递增填写，或让 `l` 倒序、`r` 正序。长度为 2 时空区间必须显式按 0 处理；不能依赖未初始化的存储。求 `s` 与 `reverse(s)` 的 LCS 长度相同，但区间状态恢复回文串更直接。
+
+## 实测：两版 LIS 对拍与边界
 
 ```cpp
-int lis_length(const std::vector<int>& a) {
+// 完整示例：LIS 两版对拍、LCS、编辑距离，全部断言
+#include <algorithm>
+#include <cassert>
+#include <iostream>
+#include <random>
+#include <string>
+#include <vector>
+
+// 一：dp[i] = 以 a[i] 结尾的 LIS 长度，O(n^2) 时间、O(n) 空间
+int lis_slow(const std::vector<int>& a) {
+    int n = static_cast<int>(a.size()), best = 0;
+    std::vector<int> dp(n, 1);
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < i; ++j) if (a[j] < a[i]) dp[i] = std::max(dp[i], dp[j] + 1);
+        best = std::max(best, dp[i]);
+    }
+    return best;
+}
+
+// 二：tails[k] = 长度 k+1 的递增子序列的最小结尾，O(n log n) 时间、O(n) 空间
+int lis_tails(const std::vector<int>& a) {
     std::vector<int> tails;
     for (int x : a) {
         auto it = std::lower_bound(tails.begin(), tails.end(), x);
         if (it == tails.end()) tails.push_back(x);
-        else *it = x;
+        else *it = x;  // 非递减改用 upper_bound
     }
     return static_cast<int>(tails.size());
 }
+
+int lcs(const std::string& a, const std::string& b) {
+    int m = static_cast<int>(a.size()), n = static_cast<int>(b.size());
+    std::vector<std::vector<int>> dp(m + 1, std::vector<int>(n + 1, 0));
+    for (int i = 1; i <= m; ++i) for (int j = 1; j <= n; ++j)
+        dp[i][j] = a[i - 1] == b[j - 1] ? dp[i - 1][j - 1] + 1
+                                        : std::max(dp[i - 1][j], dp[i][j - 1]);
+    return dp[m][n];
+}
+
+int edit_distance(const std::string& s, const std::string& t) {
+    int m = static_cast<int>(s.size()), n = static_cast<int>(t.size());
+    std::vector<std::vector<int>> dp(m + 1, std::vector<int>(n + 1, 0));
+    for (int i = 0; i <= m; ++i) dp[i][0] = i;
+    for (int j = 0; j <= n; ++j) dp[0][j] = j;
+    for (int i = 1; i <= m; ++i) for (int j = 1; j <= n; ++j)
+        dp[i][j] = s[i - 1] == t[j - 1] ? dp[i - 1][j - 1]
+                  : 1 + std::min({dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]});
+    return dp[m][n];
+}
+
+int main() {
+    std::vector<int> a = {10, 9, 2, 5, 3, 7, 101, 18};
+    assert(lis_slow(a) == 4 && lis_tails(a) == 4);
+    assert(lis_tails({2, 2, 2}) == 1);           // 严格递增：重复值不延长
+    assert(lis_slow({}) == 0 && lis_tails({}) == 0);
+
+    std::mt19937 rng(20261130);                  // 对拍：随机含重复值
+    for (int t = 0; t < 2000; ++t) {
+        std::vector<int> v(rng() % 13);
+        for (int& x : v) x = static_cast<int>(rng() % 7);
+        assert(lis_slow(v) == lis_tails(v));
+    }
+
+    assert(lcs("ABCBDAB", "BDCABA") == 4 && lcs("", "abc") == 0);
+    assert(edit_distance("kitten", "sitting") == 3);
+    assert(edit_distance("", "abc") == 3 && edit_distance("abc", "abc") == 0);
+
+    std::cout << "lis=" << lis_tails(a) << " lcs=" << lcs("ABCBDAB", "BDCABA")
+              << " edit=" << edit_distance("kitten", "sitting") << "\n";
+    std::cout << "all assertions passed\n";
+}
 ```
 
-`tails[len-1]` 表示长度为 `len` 的递增子序列能取得的最小结尾。它通常**不是**一条真实 LIS；替换只是为未来保留更优扩展空间。严格递增用 `lower_bound`，非递减用 `upper_bound`。恢复序列需保存每个元素的前驱与它占据的层级。
+编译运行（g++ 15.3.0）：
 
-# 最长公共子序列 LCS
-
-令 `dp[i][j]` 为 `a` 前 `i` 个字符与 `b` 前 `j` 个字符的 LCS 长度：
+```bash
+g++ -std=c++20 -O2 -Wall -Wextra -o seqdp seqdp.cpp && ./seqdp
+```
 
 ```text
-a[i-1] == b[j-1]：dp[i][j] = dp[i-1][j-1] + 1
-否则：             dp[i][j] = max(dp[i-1][j], dp[i][j-1])
+lis=4 lcs=4 edit=3
+all assertions passed
 ```
 
-时间 `O(mn)`、完整表空间 `O(mn)`。只求长度可滚动到 `O(min(m,n))` 空间；要恢复一条 LCS，通常保留完整表或使用更复杂的 Hirschberg 分治。
+2000 组随机数组全部一致，为两种实现提供测试证据，但不是正确性证明；`{2,2,2}` 返回 1，说明相等元素没被算进严格递增。
 
-LCS 不要求连续。最长公共子串在字符不等时必须归零，因为当前连续段被打断。
+## 必须记住的结论
 
-# 编辑距离
+1. 先判定连续性：连续用“以 i 结尾且必含 i”；可跳过的子序列再分前缀与结尾，前者不保留末项。
+2. LIS 答案是 `max dp[i]` 而非 `dp[n-1]`；恢复靠 `pre[i]`，与求长度只差一个数组。
+3. tails 的有序性来自末项比较，故可二分；它不是真实子序列，严格递增用 `lower_bound`，非递减用 `upper_bound`。
+4. LCS 与公共子串只差“不匹配时归零”，这一处决定连续约束。
+5. 编辑距离三个方向对应删除、插入、替换；滚动后 $O(\min(m,n))$ 空间，但不能直接从滚动表回溯；可保留决策或分治重算。
+6. 区间状态按长度递增填写，空区间要先定义为 0，否则读到初始化残留值。
+7. 长度、方案数、具体序列是三种输出：长度可滚动压空间；恢复序列通常保留前驱或决策，也可用 Hirschberg 等分治重算降低空间。
 
-Levenshtein distance 允许插入、删除、替换。`dp[i][j]` 表示把源串前 `i` 个字符变为目标串前 `j` 个字符的最少操作数：
+## 常见误区
 
-```text
-dp[i][0] = i
-dp[0][j] = j
+> [!warning] 常见误区
+> - 前缀状态配按末项比较的转移，读了不存在的信息。
+> - 把 tails 直接打印成答案序列。
+> - 严格递增误用 `upper_bound`，重复值被算作可延长。
+> - 公共子串转移照抄 LCS 的 max 分支，断了仍在继承。
+> - 编辑距离按字节而非字符计算，中文文本距离虚高。
 
-字符相等：dp[i][j] = dp[i-1][j-1]
-否则：1 + min(
-    dp[i-1][j],    // 删除源字符
-    dp[i][j-1],    // 插入目标字符
-    dp[i-1][j-1]   // 替换
-)
-```
+## 练习
 
-若操作成本不同、允许转置或按 Unicode 用户感知字符比较，状态与预处理必须调整。直接按 UTF-8 字节计算得到的是字节序列距离，不一定是人类字符距离。
+1. `a = {2, 3, 1}`，写出每步 `dp[i]` 与 `tails`，说明最终 tails 不是原数组的子序列。
+2. `s = "abcda"`，比较最长回文子序列与 `s`、`reverse(s)` 的最长公共子串，解释差异来源。
+3. 把 LCS 压成一维，写出内层更新顺序，说明为什么必须临时保存左上角。
 
-# 最长回文子序列
+> [!note]- 参考答案（第 1 题）
+> `dp = {1,2,1}`，tails 依次为 `{2}`、`{2,3}`、`{1,3}`；1 位于 3 之后，所以 `{1,3}` 不是原数组的子序列，长度仍为 2。
 
-定义 `dp[l][r]` 为闭区间的最长回文子序列长度：
+> [!note]- 参考答案（第 2 题）
+> 回文子序列最长是 `aba` 或 `aca`，长度 3；`abcda` 与 `adcba` 的公共子串只有单字符，长度 1。子序列可跳跃，两端配对后中间任意取舍；子串要求连续，两端一配对中间就断了。
 
-单字符区间 `dp[i][i] = 1`；空区间（`l > r`）长度定义为 0。先按区间长度递增计算，才能在长度为 2 时正确使用空区间基例。
+> [!note]- 参考答案（第 3 题）
+> 用一维 `dp` 原地更新，`dp[0] = 0`，另设 `diag = 0` 代表 `dp[i-1][j-1]`。内层 j 递增：先存 `int up = dp[j]`（旧值即上方），由 `diag`（左上）、`dp[j]`（上）、`dp[j-1]`（本行左）算出新值写回 `dp[j]`，最后 `diag = up`。不存左上角，`dp[j-1]` 已被本行覆盖，斜向会读到新值。
 
-```text
-s[l] == s[r]：dp[l][r] = dp[l+1][r-1] + 2
-否则：        dp[l][r] = max(dp[l+1][r], dp[l][r-1])
-```
+下一步：[贪心与滑动窗口](<./14-Greedy and Sliding Window (贪心与滑动窗口).md>)。
 
-按区间长度递增或 `l` 倒序、`r` 正序计算。也可转化为 `s` 与 `reverse(s)` 的 LCS 求长度，但直接区间状态更贴合回文结构，路径恢复也更直观。
+## 参考资料
 
-# 状态与输出的对应关系
-
-| 目标 | 常用状态 | 额外信息 |
-|---|---|---|
-| LIS 长度 | 以 `i` 结尾或 tails | 无 |
-| 恢复 LIS | 长度 + 前驱 | 前驱下标、末尾位置 |
-| LCS 长度 | 前缀二维 DP | 可滚动 |
-| 恢复 LCS | 完整表/决策 | 回溯方向 |
-| 编辑脚本 | 编辑距离表 | 每格选择的操作 |
-
-# 检查理解
-
-1. tails 为什么不一定是一条真实 LIS？
-2. 严格递增与非递减为什么分别使用 lower/upper bound？
-3. LCS 与最长公共子串在“不匹配”时为何转移不同？
-4. 空间压缩为什么会让路径恢复变难？
-
-> [!summary] 本篇结论
-> 序列 DP 的状态必须明确连续性、前缀范围和是否强制以当前位置结尾。长度可以压缩，恢复路径则需要保留决策；不要把输出要求当成无关细节。
-
-下一步：[14-Greedy and Sliding Window (贪心与滑动窗口)](<./14-Greedy and Sliding Window (贪心与滑动窗口).md>)
-
-# 考察题目
-
-## 1. 动手题
-
-实现 LIS 的 O(n²) DP 与 O(n log n) tails，两者随机小数组对拍并覆盖重复值。
-
-> [!note]- 验收要点
-> 严格递增时重复值不能延长长度；两种方法长度一致，tails 不直接代表一条固定答案序列。
-
-## 2. 机制追问
-
-最长递增子序列的 O(n log n) tails 方法为什么不能直接恢复所有 DP 信息？
-
-> [!note]- 参考答案
-> tails 维护每种长度的最小可能结尾，仅保证长度，不代表某条固定子序列；恢复路径需额外保存前驱和索引，遇到其他序列问题也不能机械套用。
+- Cormen 等《Introduction to Algorithms》4th ed., Ch. 14：最优子结构。
+- [cppreference: std::lower_bound](https://en.cppreference.com/w/cpp/algorithm/lower_bound)：要求区间有序。
+- LeetCode 300、1143、72、516：四类序列 DP 题面。
+- 实测：g++ 15.3.0，`-std=c++20 -O2 -Wall -Wextra`，Linux 6.18.57，输出见上。

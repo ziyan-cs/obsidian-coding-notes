@@ -13,7 +13,7 @@ tags: [topic/data-structures, topic/databases]
 
 ## InnoDB 页结构
 
-InnoDB 以**页（Page）** 为最小存储单位；常见页大小为 16KB，但可在创建实例时配置，不能把它当作所有部署的固定值。
+InnoDB 以**页（Page）** 为数据和索引管理的基本单位；常见页大小为 16KB，但可在创建实例时配置，不能把它当作所有部署的固定值。
 
 ```text
 InnoDB Data Page (16KB)
@@ -43,7 +43,7 @@ Leaf Node Doubly Linked List (via File Header pointers):
 
 ## Buffer Pool 缓存池
 
-Buffer Pool 是 InnoDB 在内存中的页缓存，所有读写操作都通过 Buffer Pool 进行。
+Buffer Pool 是 InnoDB 在内存中的页缓存，数据页和索引页通常通过 Buffer Pool 访问，redo 等文件 I/O 另有路径。
 
 ```
 磁盘 ←→ Buffer Pool ←→ CPU/查询引擎
@@ -79,7 +79,7 @@ InnoDB 使用改进的 LRU 算法管理 Buffer Pool，将链表分为**年轻代
   1. 先插入到老年代头部（midpoint 位置）
   2. 如果页被再次访问且停留在老年代时间 > innodb_old_blocks_time
       → 晋升到年轻代头部
-  3. 否则被淘汰（防止大表扫描污染缓存）
+  3. 否则仍留在老年代，之后可能被淘汰（降低扫描污染）
 ```
 
 **`innodb_old_blocks_time` 的作用：**
@@ -92,7 +92,7 @@ InnoDB 使用改进的 LRU 算法管理 Buffer Pool，将链表分为**年轻代
 SHOW ENGINE INNODB STATUS\G
 
 -- 关键指标：
--- Buffer pool hit rate: 998 / 1000    ← 命中率 > 99% 正常
+-- Buffer pool hit rate: 998 / 1000    ← 示例，不能据此单独判断正常
 -- Young making rate: 5%
 -- Modified db pages: 0                ← 脏页数
 ```
@@ -130,7 +130,7 @@ innodb_page_cleaners = 8
 | 数据查找 | 可能在非叶节点找到 | 必须走到叶节点 |
 | 范围查询 | 中序遍历 | 链表遍历 O(k) |
 
-**B+ 树的核心优势：** 非叶节点不存储数据 → 每页能存更多键 → 树更矮 → IO 更少。
+**B+ 树的核心优势：** 非叶节点不存储数据 → 通常每页能存更多键，有助于降低树高；实际 IO 取决于缓存。
 
 ## B+ 树结构详解
 
@@ -168,21 +168,16 @@ InnoDB 每页 16KB，假设：
 
 ```
 行数估算：
-  高度 1（根节点直接存储数据）→ 1170 行（实际 1-2 页）
-  高度 2（根 → 叶）         → 1170 × 1170 ≈ 137 万行
-  高度 3（根 → 内部 → 叶）  → 1170^3 ≈ 16 亿行
-  高度 4                     → 1170^4 ≈ 1.8 万亿行
+  内部页扇出以 1170 为理想示意；叶页存放完整记录，容量不等于扇出。
+  高度 3 的容量约为 内部扇出² × 每叶页行数，不可直接用 1170³。
 
 查找任意记录：
-  高度 3 的树 → 3 次 IO（根节点常驻 Buffer Pool → 实际 2 次 IO）
-  高度 4 的树 → 4 次 IO
+  高度 3 或 4 表示逻辑上访问相应层数的页；磁盘 IO 取决于缓存
 ```
 
 **仅作数量级示意（MEASURE_LOCALLY）：**
 ```
-500 万行数据 → B+ 树高度通常为 3
-5000 万行数据 → B+ 树高度通常为 3-4
-5 亿行数据 → B+ 树高度通常为 4
+仅凭行数不能确定树高；须测量实际索引页与行宽。
 ```
 
 **B+ 树扇出（fan-out）对性能的影响：**
@@ -206,7 +201,7 @@ InnoDB 每页 16KB，假设：
   父节点增加键 25 指向右页
 ```
 
-**页分裂成本高：** 涉及数据移动 + 父节点更新。顺序插入（自增主键）只在最右叶节点分裂，减少重平衡开销。
+**页分裂成本高：** 涉及数据移动 + 父节点更新。顺序插入（自增主键）通常集中于最右叶节点，减少重平衡开销。
 
 > [!tip]- **工程要点**
 > B+ 树把索引页组织得扁平，并让叶节点支持有序遍历；缓存命中时实际磁盘 I/O 可能更少。主键长度、插入模式和二级索引代价都应结合业务建模，不要仅为树高而机械选择类型或主键方案。
@@ -257,7 +252,7 @@ Note: Secondary index leaf nodes store index columns + primary key value,
 
 ## 回表查询
 
-通过二级索引查询需要**两次 B+ 树遍历**：
+需要未覆盖列且选用二级索引时，逻辑上还需访问聚簇索引：
 
 ```
 SELECT * FROM t WHERE name = 'Bob';
@@ -268,7 +263,7 @@ Step 1: name 二级索引
 Step 2: 聚簇索引回表
   查找 PK = 32 → 得到完整行数据
 
-代价：两次 B+ 树查找 = 2 × (树高) 次 IO
+代价：逻辑上需要二级索引与聚簇索引访问；实际磁盘 IO 取决于缓存及访问模式
 ```
 
 **回表 vs 不回表：**
@@ -278,12 +273,12 @@ SELECT * FROM t WHERE name = 'Bob';
 
 -- 不需要回表（索引覆盖）
 SELECT name, age FROM t WHERE name = 'Bob' AND age = 25;
--- 如果联合索引 (name, age) 已包含所有列，无需回表
+-- 如果联合索引 (name, age) 已包含查询所需列，通常无需为取列回表
 ```
 
 ## 覆盖索引
 
-如果二级索引的叶节点包含查询所需的所有列，则无需回表：
+如果二级索引的叶节点包含查询所需的所有列，通常无需为取列回表；MVCC 可见性检查等情况仍可能访问聚簇记录：
 
 ```sql
 CREATE INDEX idx_name_age ON t(name, age);
@@ -306,42 +301,40 @@ SELECT * FROM t WHERE name = 'Bob';
 自增 INT 主键：
   插入总是在 B+ 树最右叶节点 → 页分裂少，顺序 IO
 
-UUID/VARCHAR 主键：
-  插入位置随机 → 页分裂频繁，页碎片多，性能差
+随机 UUID 主键：
+  插入位置分散，可能增加页分裂和碎片；VARCHAR 与 UUID 不必然随机
 
 写入差异取决于主键分布、二级索引数量、页填充率、并发与存储设备；应通过目标负载基准测试比较，而不是预设固定倍数。
 ```
 
-> [!tip]- **工程要点**：回表是二级索引查询的主要成本。优化思路：1) 利用覆盖索引避免回表；2) 尽量用自增主键保证聚簇索引紧凑（非随机写入）。EXPLAIN 看到 `Using index` 是好事，看到 `Using index condition` 表示用了索引下推但仍然需要回表。
+> [!tip]- **工程要点**：回表是二级索引查询的主要成本。优化思路：1) 利用覆盖索引避免回表；2) 尽量用自增主键保证聚簇索引紧凑（非随机写入）。EXPLAIN 看到 `Using index` 是好事，看到 `Using index condition` 表示使用索引条件下推；通过筛选的候选行通常仍需回表。
 
 # Index Pushdown and Covering Indexes (索引下推与覆盖索引)
 
-**本节要点：** 索引条件下推 ICP 减少回表、覆盖索引避免回表、索引合并优化
+**本节要点：** 索引条件下推 ICP 减少回表、覆盖索引通常避免为取列回表、索引合并优化
 
 ## 索引条件下推（ICP）
 
-在没有 ICP 之前，MySQL 通过二级索引找到记录后，必须回表检查 WHERE 条件中的非索引列。
+在需要完整行且选择二级索引的场景中，没有 ICP 时引擎先取完整行，服务层再检查条件；ICP 可先用索引条目检查仅依赖索引列且可下推的条件，只有通过后才取完整行。非索引列不能由 ICP 检查。
 
-```
-无 ICP（Index Condition Pushdown 关闭）：
-  name 索引(name, age) → 找到 name='Zhang' 的记录 N 条 → 回表 N 次 → 过滤 age > 30
+例如索引 `(name, age)` 与条件 `name='Zhang' AND age>30`：`age` 也可能参与联合索引的范围定位，不能假定先扫描所有同名记录再用 ICP 检查年龄。ICP 针对的是定位范围之外、仍可由索引列检查的剩余条件；是否采用取决于执行计划。
 
-有 ICP（MySQL 5.6+ 默认开启）：
-  name 索引(name, age) → 找到 name='Zhang' → **在索引层面检查 age > 30**
-                        → 只对符合条件的记录回表 → 减少回表次数
+```text
+无 ICP：按选定索引范围扫描候选条目 → 需要完整行时回表 → 检查剩余条件
+有 ICP：按选定索引范围扫描候选条目 → 先检查可下推的索引条件 → 通过后才回表 → 检查其余条件
 ```
 
 **ICP 的条件：**
 
 ```sql
--- ICP 生效的场景
+-- 可能使用 ICP 的场景（假设 address 等查询列不在索引中）
 CREATE INDEX idx_name_age ON user(name, age);
 
 SELECT * FROM user WHERE name LIKE 'Z%' AND age > 30;
--- name 使用索引范围，age 在索引中但无法直接用于索引查找
--- ICP 在遍历索引时检查 age > 30，减少回表
+-- 若选择该索引，name 前缀可用于范围定位；age 可作为索引条件过滤
+-- 若优化器采用 ICP，可在回表前检查 age > 30；以 EXPLAIN 为准
 
--- ICP 不生效的场景
+-- address 不能下推到该索引的场景
 SELECT * FROM user WHERE name LIKE 'Z%' AND address = 'CN';
 -- address 不在索引中，ICP 无法过滤
 ```
@@ -352,7 +345,7 @@ Extra: Using index condition    ← 表示 ICP 生效
 ```
 
 ## 覆盖索引的查询收益与维护成本
-当二级索引包含查询所需的所有列时，MySQL 可以直接从索引获取数据，完全避免回表：
+当二级索引包含查询所需的所有列时，MySQL 可以直接从索引获取数据，通常避免为获取查询列而回表：
 
 ```sql
 -- 覆盖索引生效：idx_name_age 包含 name 和 age
@@ -403,30 +396,30 @@ SELECT * FROM user WHERE name = 'Bob' OR name = 'Alice';
   idx_name_age 一次性查找
   1 次 B+ 树遍历
 
-结论：联合索引通常优于索引合并（少一次遍历，无合并开销）
+结论：具体选择依赖选择性、数据分布及写入代价，需比较真实计划
 ```
 
 ## 索引失效场景
 
 ```sql
 -- 1. 索引列使用函数
-WHERE YEAR(create_time) = 2024     → 失效
-WHERE create_time >= '2024-01-01' AND create_time < '2025-01-01'   → 有效
+WHERE YEAR(create_time) = 2024     → 普通索引通常不能直接用于该表达式的范围定位
+WHERE create_time >= '2024-01-01' AND create_time < '2025-01-01'   → 可考虑范围访问，仍需看计划
 
 -- 2. 隐式类型转换
-WHERE phone = 13800138000          → phone 是 VARCHAR，隐式转换导致失效
+WHERE phone = 13800138000          → phone 是 VARCHAR 时隐式转换可能妨碍索引定位
 
 -- 3. 前导模糊查询
-WHERE name LIKE '%zhang'           → 失效
-WHERE name LIKE 'zhang%'           → 有效
+WHERE name LIKE '%zhang'           → 通常不能定位普通 B+ 树前缀
+WHERE name LIKE 'zhang%'           → 可考虑范围访问，仍需看计划
 
 -- 4. 联合索引不满足最左前缀
 -- 索引 (a, b, c)
-WHERE b = 1 AND c = 2              → 失效（跳过 a）
-WHERE a = 1 AND c = 2              → 只用到 a（中间跳过 b）
+WHERE b = 1 AND c = 2              → 不满足普通左前缀定位（仍可能有其他访问方式）
+WHERE a = 1 AND c = 2              → 连续定位前缀至 a；c 仍可能用于过滤或覆盖
 ```
 
-> [!tip]- **工程要点**：ICP 是 MySQL 5.6 的里程碑优化——它将 WHERE 过滤下推到存储引擎层，减少回表次数。但 ICP 并不能完全替代覆盖索引，最彻底的优化仍然是"索引列覆盖查询的所有 SELECT 列"。实践中，先用覆盖索引满足高频查询，再通过 ICP 减少低频查询的回表代价。
+> [!tip]- **工程要点**：ICP 是 MySQL 5.6 的里程碑优化——它将 WHERE 过滤下推到存储引擎层，减少回表次数。但 ICP 并不能完全替代覆盖索引，覆盖须包含查询所需的全部列（包括筛选和排序等），还须权衡写入与存储成本。实践中，先用覆盖索引满足高频查询，再通过 ICP 减少低频查询的回表代价。
 
 **参考资料：** 下一步：[05-Transactions and Isolation (事务与隔离级别)](<./05-Transactions and Isolation (事务与隔离级别).md>)
 
@@ -434,7 +427,7 @@ WHERE a = 1 AND c = 2              → 只用到 a（中间跳过 b）
 
 ## 1. 动手题
 
-对十万行表分别建单列与联合索引，比较 `EXPLAIN ANALYZE`、回表和写入成本。
+对十万行表分别建单列与联合索引，比较 `EXPLAIN ANALYZE`、回表和写入成本（MySQL 8.0.18 起支持 `EXPLAIN ANALYZE`，会实际执行；旧版本使用 `EXPLAIN` 并另行测量）。
 
 > [!note]- 验收要点
 > 记录扫描行数与实际耗时；覆盖索引可能减少回表但增加存储和写入维护。
@@ -445,3 +438,33 @@ WHERE a = 1 AND c = 2              → 只用到 a（中间跳过 b）
 
 > [!note]- 参考答案
 > 二级索引叶子通常保存索引列与主键，查询未覆盖的列需按主键访问聚簇索引；索引设计要考虑选择性、覆盖和写入成本。
+
+# 从查询倒推索引：一个完整案例
+
+在独立测试库创建下表，比较计划前先装入代表真实分布的数据；空表的计划不代表生产。
+
+```sql
+CREATE TABLE lab_index (
+  id BIGINT PRIMARY KEY,
+  tenant_id INT NOT NULL,
+  created_at DATETIME NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  payload VARCHAR(100) NOT NULL,
+  KEY idx_tenant_created_status (tenant_id, created_at, status)
+) ENGINE=InnoDB;
+INSERT INTO lab_index VALUES
+ (1,7,'2025-01-01 10:00:00','paid','a'),
+ (2,7,'2025-01-02 10:00:00','open','b'),
+ (3,8,'2025-01-01 10:00:00','paid','c');
+SELECT id, created_at, status FROM lab_index
+ WHERE tenant_id=7 AND created_at >= '2025-01-01' AND status='paid'
+ ORDER BY created_at, id;
+```
+
+结果为 id 1。`tenant_id` 等值定位后扫描时间范围，`status` 在范围之后通常不能继续缩小单一连续范围，但仍可能用于索引过滤或覆盖；InnoDB 二级索引还带主键。若 SELECT 加 `payload`，该索引不能覆盖，选用它时可能回表；优化器也可能选择扫描其他路径。用 `EXPLAIN ANALYZE` 和真实负载观察，不把上述路径当保证；它会实际执行语句。
+
+反例：只有 `(tenant_id, created_at, status)` 时，`WHERE status='paid'` 不具备普通左前缀定位；但优化器可能使用 skip scan、完整索引扫描等，不能一律断言“索引失效”。`YEAR(created_at)=2025` 通常不适合普通索引范围访问；半开区间 `created_at >= '2025-01-01' AND created_at < '2026-01-01'` 保留时间边界，更利于范围访问，仍需看计划。
+
+本篇树高估算需将**内部页扇出**与**叶页行数**分开：假设内部页 1000 个子指针、叶页 100 行，三级树上限近似 `1000*1000*100=100000000` 行，且忽略页开销、填充和溢出；不是用内部记录大小估算叶页行数。一次逻辑树遍历不等于固定次数磁盘 I/O，页可已缓存，预读、并发和回表批处理也会改变实际 I/O。主键递增减少随机插入，不保证无页分裂或无热点。覆盖索引是逻辑上可从索引取齐列，不意味着所有 MVCC 场景绝不访问聚簇记录。
+
+自测答案：叶页按键顺序链接，定位起点后可顺序读取范围而非每条重新从根查找；树高受页大小、行和键宽、页填充、插入模式及索引类型影响。索引列函数、隐式转换、通配符和跳列均是风险提示而非一律不使用索引的定理，函数索引、类型和优化器版本会改变结果。索引合并与联合索引应比较真实计划与写入成本，不能仅按遍历次数断言胜负。

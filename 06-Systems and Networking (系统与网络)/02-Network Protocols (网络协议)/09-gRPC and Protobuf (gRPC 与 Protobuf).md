@@ -5,7 +5,7 @@ tags: [topic/api, topic/networking]
 ---
 
 > [!abstract] 本篇要点
-> gRPC 用 Protobuf 契约与 HTTP/2 流承载服务间 RPC；它适合受控的内部服务边界，但不自动解决 deadline、兼容性、鉴权和可观测性。
+> gRPC 通常用 Protobuf 契约与 HTTP/2 流承载服务间 RPC；也支持其他序列化格式；它适合受控的内部服务边界，但不自动解决 deadline、兼容性、鉴权和可观测性。
 >
 > gRPC 的价值是可生成的强类型契约、流式 RPC 与 HTTP/2 连接复用；生产可靠性仍取决于 deadline、取消、错误分类、版本演进和监控。
 
@@ -123,13 +123,13 @@ grpc::Status FetchUser(const std::shared_ptr<grpc::Channel>& channel,
 | 传输 | 通常使用 HTTP/2（二进制帧、多路复用） | 常见为 HTTP/1.1，也可运行在 HTTP/2 或 HTTP/3 上 |
 | 序列化 | Protobuf（二进制，强类型） | JSON（文本，弱类型） |
 | 接口契约 | `.proto` 文件（代码生成） | OpenAPI/Swagger（文档） |
-| 流式通信 | 原生支持四种模式 | 需 WebSocket/SSE 补充 |
+| 流式通信 | 原生支持四种模式 | HTTP 可流式响应；双向交互常借助 WebSocket 等 |
 | 浏览器支持 | 需要 gRPC-Web | 天然支持 |
 | 人类可读 | 二进制，不可直接 curl | JSON 文本，可 curl 调试 |
 | C++ 生态 | 官方 cmake 支持，代码生成 | 手写 JSON 解析 + HTTP client |
 
 **工程建议：**
-- **内部服务间通信** → gRPC（性能好，强类型，流式支持）
+- **内部服务间通信** → 可评估 gRPC（契约与流式支持；性能须实测）
 - **外部客户端/浏览器** → REST/gRPC-Web
 - **C++ 后端** → gRPC 是成熟且常用的 RPC 方案之一；也可按生态、运维和互操作需求评估 Thrift、HTTP/JSON 或自研协议
 
@@ -153,6 +153,36 @@ grpc::Status FetchUser(const std::shared_ptr<grpc::Channel>& channel,
 - [gRPC C++ 文档](https://grpc.io/docs/languages/cpp/)
 - [Protocol Buffers 文档](https://protobuf.dev/)
 
+# 动手：字段号是二进制契约
+
+以 `message User { int32 id = 1; }` 且 `id=150` 为例，Protobuf 的 tag 是 `(字段号 << 3) | wire_type`，整数 wire type 为 0；值按 varint 的低 7 位在前编码。下面的简化解码器仅支持**单个正整数、单字节 tag**，用来演示字段号变化的反例，不是通用 Protobuf 实现。保存为 `proto_wire.py`，运行 `python3 proto_wire.py`。
+
+```python
+def decode(data):
+    if len(data) < 2 or data[0] & 0x80 or data[0] & 7:
+        raise ValueError('unsupported tag')
+    value = shift = 0
+    for i, b in enumerate(data[1:], 1):
+        value |= (b & 127) << shift
+        if not b & 128:
+            if i != len(data) - 1: raise ValueError('trailing bytes')
+            return data[0] >> 3, value
+        shift += 7
+    raise ValueError('truncated varint')
+
+for data in (bytes.fromhex('08 96 01'), bytes.fromhex('10 96 01'), bytes.fromhex('08 96')):
+    try:
+        print('field,value', *decode(data))
+    except ValueError as e:
+        print('error', e)
+```
+
+预期 `field,value 1 150`、`field,value 2 150`、`error truncated varint`。把字段号 1 改为 2 并非改名：旧读者不会把字段 2 当成字段 1。这个模型不运行生成代码或 gRPC；真实兼容性须以新旧生成器与运行时做双向测试。
+
+## 调用链与失败归属
+
+一次 unary 调用中，客户端序列化消息并封装 gRPC 消息头，发送 HTTP/2 请求；服务端解析、调用业务，再用 gRPC status 表达结果。HTTP 状态为 200 不等于 RPC 成功，还要检查 trailers 中的 `grpc-status`。deadline 到期仅说明客户端不再等待，不证明服务端没有提交；重试写请求须有服务端持久化的幂等键或查询结果机制。取消是协作信号，并非自动回滚已提交事务。
+
 # 考察题目
 
 ## 1. 动手题
@@ -168,3 +198,5 @@ RPC 超时后客户端不知道服务端是否执行，如何设计重试？
 
 > [!note]- 参考答案
 > 超时不等于服务端未执行；区分只读与有副作用操作，使用 deadline 传播、幂等键或结果查询，并保持 Protobuf 字段号兼容。
+
+> 相关：[[06-RPC Protobuf and API Evolution (RPC、Protobuf 与接口演进)]]

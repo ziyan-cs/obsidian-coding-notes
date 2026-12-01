@@ -11,14 +11,16 @@ tags: [topic/build, topic/systems]
 
 # System Calls Overview (常用系统调用)
 
+下表是常用 libc 接口与系统调用的操作速查，不保证每个名字都是同名内核 syscall：例如 `execvp`、`wait`、`signal`、`sbrk` 是库接口，实现可能调用其他 syscall。
+
 **本节要点：** 文件/进程/网络/内存管理相关系统调用速查、用户态与内核态切换、系统调用开销
 
 ## 系统调用的成本
 
-系统调用涉及**用户态→内核态→用户态**的上下文切换，开销约几十到几百纳秒。主要成本：
+系统调用涉及用户态→内核态→用户态的特权级转换，不等同于线程上下文切换。耗时随操作、硬件、内核和是否阻塞而变化，须实测。可能的成本：
 1. 保存/恢复寄存器
 2. 内核态栈切换
-3. TLB / Cache 刷新
+3. 缓存/TLB 局部性与地址空间隔离开销（是否刷新取决于实现，并非每次都刷新）
 4. 权限检查
 
 ## 文件 IO
@@ -30,7 +32,7 @@ tags: [topic/build, topic/systems]
 | `read(fd, buf, count)` | 从文件读取数据 | 返回实际读取字节数 |
 | `write(fd, buf, count)` | 写入文件 | 返回实际写入字节数 |
 | `lseek(fd, offset, whence)` | 移动文件偏移 | SEEK_SET, SEEK_CUR, SEEK_END |
-| `fsync(fd)` | 刷新到磁盘 | 确保数据持久化 |
+| `fsync(fd)` | 刷新到磁盘 | 请求持久化文件数据和元数据；须检查错误，目录项持久化还可能需 fsync 目录，最终依赖存储保障 |
 | `fcntl(fd, cmd, ...)` | 控制 fd 属性 | F_SETFL（设置非阻塞）, F_GETFL |
 | `stat(path, buf)` | 获取文件元信息 | 大小、权限、时间戳 |
 
@@ -38,7 +40,7 @@ tags: [topic/build, topic/systems]
 
 | 系统调用 | 作用 | 说明 |
 |---------|------|------|
-| `fork()` | 创建子进程 | 写时拷贝，返回子进程 PID |
+| `fork()` | 创建子进程 | 通常写时拷贝；父进程返回子 PID，子进程返回 0，失败返回 -1 |
 | `execvp(file, argv)` | 替换进程映像 | 不创建新进程 |
 | `exit(status)` | 终止进程 | 返回退出码 |
 | `wait(&status)` | 等待子进程结束 | 阻塞等待 |
@@ -77,7 +79,7 @@ tags: [topic/build, topic/systems]
 | `dup2(oldfd, newfd)` | 复制到指定 fd |
 | `pipe(pipefd[2])` | 创建管道 |
 | `select(nfds, readfds, writefds, exceptfds, timeout)` | IO 多路复用（可移植） |
-| `poll(fds, nfds, timeout)` | IO 多路复用（无上限） |
+| `poll(fds, nfds, timeout)` | IO 多路复用（不受 FD_SETSIZE 固定上限约束，仍受资源限制） |
 | `epoll_create1(flags)` / epoll_ctl / epoll_wait | epoll 系列（Linux） |
 
 ## 信号与定时
@@ -110,7 +112,7 @@ tags: [topic/build, topic/systems]
 ```bash
 gcc -c foo.c -o foo.o
 ar rcs libfoo.a foo.o
-gcc main.c -L. -lfoo -o prog
+gcc main.c ./libfoo.a -o prog   # 显式选择静态归档；不保证其他依赖也静态链接
 ```
 
 **动态库创建：**
@@ -203,3 +205,29 @@ dlclose(handle);
 
 > [!note]- 参考答案
 > 系统调用通过受控入口切换到内核并校验参数；libc 函数可能包装系统调用，也可能完全在用户态完成，需用追踪或文档区分。
+
+# 可复现实验：库计算与系统调用的区别
+
+Linux/Python 3；先创建临时路径，再用内核暴露的文件操作核对成功和失败。`sum` 是高层计算，不因此推断整个 Python 进程没有其他 syscall。错误码用 `errno` 判断，不依赖本地化文本。
+
+```python
+import errno, os, tempfile
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, 'data')
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        assert os.write(fd, b'abc') == 3
+    finally:
+        os.close(fd)
+    assert sum((1, 2, 3)) == 6
+    try:
+        os.open(os.path.join(d, 'missing'), os.O_RDONLY)
+        raise AssertionError('应报告 ENOENT')
+    except OSError as e:
+        assert e.errno == errno.ENOENT
+    print('write=3 sum=6 missing=ENOENT')
+```
+
+需要观察具体 syscall 时，可把程序保存为 `demo.py`，执行 `strace -e trace=openat,write python3 demo.py`；Python 启动和库加载也会产生调用，按路径区分，不要把所有轨迹归于实验主体。
+
+自测：`fork()` 的返回值在两边相同吗？答：父进程得到子 PID，子进程得到 0，失败时父进程得到 -1；内存采用写时复制并非每次写都无成本。

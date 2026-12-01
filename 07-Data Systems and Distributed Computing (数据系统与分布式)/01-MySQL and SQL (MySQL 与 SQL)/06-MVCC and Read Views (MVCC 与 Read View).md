@@ -13,7 +13,7 @@ tags: [topic/concurrency, topic/consistency, topic/databases]
 
 ## MVCC 核心思想
 
-MVCC（Multi-Version Concurrency Control，多版本并发控制）允许**读不阻塞写，写不阻塞读**。
+MVCC（Multi-Version Concurrency Control，多版本并发控制）让普通一致性读通常不与行写锁互相阻塞；元数据锁、锁定读及资源竞争仍可能等待。
 
 ```
 传统锁机制：
@@ -26,7 +26,7 @@ MVCC 机制：
 
 ## 三列隐藏字段
 
-InnoDB 的每行记录有三个隐藏列：
+聚簇记录有事务 ID 和回滚指针；没有合适的显式主键或非空唯一键时，InnoDB 还会生成隐藏行 ID：
 
 ```
 行记录结构（隐藏列）：
@@ -76,7 +76,7 @@ Read View 是 MVCC 实现的核心——它定义了"哪些事务的修改对当
 ├─────────────────────────────────────────────────────────────────┤
 │  creator_trx_id: Transaction ID that created this Read View     │
 │  m_ids: List of active (uncommitted) transaction IDs            │
-│  min_trx_id: Minimum value in m_ids                             │
+│  min_trx_id: Minimum active ID; if none, equals upper boundary  │
 │  max_trx_id: Next transaction ID to be assigned                 │
 │              (greater than all active transactions)             │
 └─────────────────────────────────────────────────────────────────┘
@@ -98,7 +98,7 @@ Read View 是 MVCC 实现的核心——它定义了"哪些事务的修改对当
 │    → Modified by another active transaction → INVISIBLE         │
 │                                                                 │
 │  Rule 4: DB_TRX_ID >= max_trx_id                                │
-│    → Transaction started after Read View creation → INVISIBLE   │
+│    → ID allocated at/after view boundary → INVISIBLE            │
 │                                                                 │
 │  Rule 5: Otherwise (not in m_ids, < max_trx_id)                 │
 │    → Committed before Read View creation → VISIBLE              │
@@ -133,9 +133,8 @@ Transaction Timeline (ordered by DB_TRX_ID)
 # 快照读 vs 当前读
 
 ```sql
--- 快照读（Snapshot Read）：读 MVCC 历史版本，不加锁
+-- 普通快照读：可能读当前或历史版本，通常不加 InnoDB 行读锁
 SELECT * FROM t WHERE id = 1;
-SELECT * FROM t WHERE id = 1 LOCK IN SHARE MODE;  -- 注意：这是当前读！
 
 -- 当前读（Current Read）：读最新版本，加锁
 SELECT * FROM t WHERE id = 1 FOR UPDATE;           -- 排他锁
@@ -148,12 +147,12 @@ INSERT INTO t VALUES(1, 10);                       -- 直接写
 **Read View 的创建时机：**
 ```
 RC（Read Committed）：
-  每条语句执行前都创建新的 Read View
+  每次一致性读通常创建新的 Read View
   → 同一事务内两次 SELECT 可能结果不同（不可重复读）
 
 RR（Repeatable Read）：
-  事务中第一个 SELECT 时创建 Read View，一直使用到事务结束
-  → 同一事务内多次 SELECT 结果一致（可重复读）
+  事务中首次一致性读通常创建 Read View，复用至事务结束；WITH CONSISTENT SNAPSHOT 可提前建立（适用 RR）
+  → 无自身相关写入时，同一事务相同普通一致性读复用快照；自身写入和锁定读是例外
 ```
 
 # MVCC 实战场景
@@ -161,22 +160,36 @@ RR（Repeatable Read）：
 ```
 RR 级别下：
   事务 A: BEGIN;                      -- 尚未创建 Read View（RR 在首次快照读时创建）
-  事务 A: SELECT balance FROM account; -- 读取 Read View 时最新的已提交版本
-  事务 B: UPDATE balance; COMMIT;      -- 修改并提交（新版本，但事务 A 的 Read View 不可见）
-  事务 A: SELECT balance FROM account; -- 仍读到旧版本（RR 快照隔离）
+  事务 A: SELECT balance FROM account WHERE id=1; -- 建立 Read View，读取当时可见的已提交版本
+  事务 B: UPDATE account SET balance=20 WHERE id=1; COMMIT; -- 提交新版本，A 的 Read View 不可见
+  事务 A: SELECT balance FROM account WHERE id=1; -- 无自身相关写入，仍读到旧版本
   事务 A: COMMIT;                      -- Read View 释放
 ```
 
 > [!tip]- **工程要点**
-> MVCC 的核心优势是"读不阻塞写"——这在 OLTP 系统中极其重要。快照读是 MVCC 的主角，不加任何锁。而当前读（SELECT ... FOR UPDATE）不走 MVCC，直接读最新数据并加锁——这在高并发下容易成为瓶颈。在线业务中，尽量用快照读，只在"检测并更新"（如扣库存）的原子操作中使用当前读。
+> MVCC 的核心优势是"读不阻塞写"——这在 OLTP 系统中极其重要。快照读通常不加 InnoDB 行读锁，但仍有元数据锁等。而当前读（SELECT ... FOR UPDATE）等待冲突事务后读取当前已提交版本及自己的修改，并加锁——这在高并发下容易成为瓶颈。在线业务中，尽量用快照读，需要保护业务不变量时选择合适的条件更新或锁定读，避免不必要的锁。
 
 > [!question]- 可见性检查
 >
-> - **常见误区**：以为 RR 下 `BEGIN` 时就建 Read View（实际首次快照读才建）；把 `LOCK IN SHARE MODE` 当成快照读（它是当前读）。
+> - **常见误区**：以为 RR 下 `BEGIN` 时就建 Read View（通常首次一致性读才建；WITH CONSISTENT SNAPSHOT 可提前建立）；把 `LOCK IN SHARE MODE` 当成快照读（它是当前读）。
 > - **自测**：1) Read View 里 min_trx_id / max_trx_id / m_ids 分别怎么判断可见性？ 2) 为什么 RR 靠 MVCC 只能防"快照读"的不可重复读，仍需 Next-Key Lock 防当前读的幻读？
 >
 >
 > 关联：[Transactions and Isolation (事务与隔离级别)](<./05-Transactions and Isolation (事务与隔离级别).md>) · [Locks and Deadlocks (锁与死锁)](<./07-Locks and Deadlocks (锁与死锁).md>)
+
+# 可见性手算与生命周期
+
+假设创建视图时活跃写事务 ID 为 20、30，下一个待分配 ID 为 40，创建者 ID 为 30。其他事务 20 的版本不可见；25 不在活跃集合且小于 40，视为已提交可见；40 及以后不可见；自己的 30 可见。不可见时沿 undo 链找更旧版本，找不到则该行对快照不存在。只读事务不一定分配普通写事务 ID，因此 ID 时间线是简化模型。
+
+```python
+active, upper, creator = {20, 30}, 40, 30
+def visible(trx):
+    return trx == creator or (trx < upper and trx not in active)
+assert [visible(x) for x in (20, 25, 30, 40)] == [False, True, True, False]
+print("visibility: False True True False")
+```
+
+这是规则模拟，不是 InnoDB 内部实现测试。长期事务可能保留旧 Read View，延迟 purge 回收历史版本、增大 undo 和历史链；排查长事务而不是仅靠加大 undo 空间。RR 不保证跨行不变量：两个值班医生各从同一快照看到两人在线，分别更新自己的行下线，可造成无人值班；应把不变量落实为共同锁定的资源或其他可验证的串行化方案。
 
 # 考察题目
 

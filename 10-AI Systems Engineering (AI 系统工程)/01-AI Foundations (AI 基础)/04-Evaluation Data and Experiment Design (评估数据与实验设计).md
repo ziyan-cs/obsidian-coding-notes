@@ -68,6 +68,31 @@ business outcome
 - [NIST AI Resource Center](https://airc.nist.gov/)
 - [OWASP Top 10 for LLM and GenAI](https://genai.owasp.org/initiative/owasp-top-10-for-llm-and-genai/)
 
+# 一个可复算的配对评估
+
+示意数据中四条问题由同一评分规则人工判定：1 为通过，0 为失败；对同一条输入配对比较。总体通过率可能相同，但新方案可以在一个切片改善、另一个切片退化。
+
+```python
+rows = [
+    ("normal", 1, 1),
+    ("normal", 0, 1),
+    ("permission", 1, 0),
+    ("permission", 1, 1),
+]
+def rate(pairs, col):
+    return sum(row[col] for row in pairs) / len(pairs)
+assert rate(rows, 1) == rate(rows, 2) == 0.75
+for name in ("normal", "permission"):
+    subset = [r for r in rows if r[0] == name]
+    print(name, f"old={rate(subset, 1):.2f}", f"new={rate(subset, 2):.2f}")
+assert rate([r for r in rows if r[0] == "permission"], 2) < 1
+print("release: blocked by permission gate")
+```
+
+预期：`normal old=0.50 new=1.00`、`permission old=1.00 new=0.50`、`release: blocked by permission gate`。这里只是合成的评分演示，并非实测模型；每个切片仅两例，不能估计真实发生率或宣称统计显著。实际比较应先定义样本抽样方式和风险门槛，以独立抽样单位做配对置信区间，必要时按用户或文档聚类；高风险例数不足时明确标记证据不足。
+
+训练集用于拟合参数，开发集用于反复选模型或改 prompt，测试集留作独立最终检查；反复按测试结果调参也会对测试集过拟合。按文档/用户等相关单位分组去重，必要时另留时间外样本以估计未来表现。[Google 数据集划分指南](https://developers.google.com/machine-learning/crash-course/overfitting/dividing-datasets)（核验 2026-11-30）说明了独立测试和测试集反复使用的限制。上线回归集可公开给开发人员，但不能冒充从未参与选择的最终测试集。
+
 # 考察题目
 
 ## 1. 动手题

@@ -100,6 +100,29 @@ class ReportService:
 
 **参考资料：** [Python Tutorial: Classes](https://docs.python.org/3/tutorial/classes.html) · [dataclasses](https://docs.python.org/3/library/dataclasses.html) · [Data Model](https://docs.python.org/3/reference/datamodel.html)
 
+# 从查找规则到可观察结果
+
+`x.name` 在常见的普通实例中先考虑类上的数据描述符（如 property），再查实例字典，最后沿类型的 MRO 查类属性；类中的普通函数是非数据描述符，取出时绑定 `x`。自定义 `__getattribute__`、`__slots__` 会改变这幅简化图。实例赋值 `x.name = value` 通常只遮蔽同名类属性，并不修改类属性；但就地修改共享列表会影响其他实例。
+
+下面可直接运行：验证共享状态、实例覆盖和方法绑定（Python 3.11+）。
+
+```python
+class Box:
+    shared = []
+    def label(self):
+        return "box"
+
+a, b = Box(), Box()
+a.shared.append("shared")
+assert b.shared == ["shared"]
+a.shared = ["private"]
+assert b.shared == ["shared"] and a.shared == ["private"]
+assert a.label() == Box.label(a) == "box"
+print("class lookup: ok")
+```
+
+`__init__` 不创建实例；更准确地说，通常 `__new__` 返回该类的实例时才调用 `__init__`。默认 dataclass 对相同类型实例逐字段比较；生成哈希与 `eq`、`frozen` 等选项有关，内部可变字段仍可能使实例不可哈希。
+
 # 考察题目
 
 ## 1. 动手题

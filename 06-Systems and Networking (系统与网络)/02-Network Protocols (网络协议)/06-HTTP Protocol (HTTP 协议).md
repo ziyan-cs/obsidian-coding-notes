@@ -373,6 +373,31 @@ TCP 数据到达 → buffer 写入 → parse() 逐字节消费
 
 [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html) · [RFC 9112: HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html)
 
+# 动手：消息边界与字节数
+
+HTTP/1.1 跑在 TCP 字节流上，`recv` 的次数不等于请求数；头部空行只结束头部。以下实验用标准库解析响应：固定长度 `5` 成功，声明 `6` 却提前关闭会抛 `IncompleteRead`。保存为 `http_boundary.py`，运行 `python3 http_boundary.py`；不监听网络，不需要外部服务。
+
+```python
+from http.client import HTTPResponse, IncompleteRead
+from io import BytesIO
+
+class Socket:
+    def __init__(self, wire): self.wire = wire
+    def makefile(self, *args, **kwargs): return BytesIO(self.wire)
+
+for length in (5, 6):
+    wire = b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(length).encode() + b'\r\n\r\nhello'
+    response = HTTPResponse(Socket(wire))
+    response.begin()
+    try:
+        body = response.read()
+        print(length, body.decode())
+    except IncompleteRead as e:
+        print(length, 'incomplete', len(e.partial), 'missing', e.expected)
+```
+
+预期：`5 hello` 和 `6 incomplete 5 missing 1`。这是响应读取实验，不是对请求走私的安全测试；生产代理应拒绝歧义定界并关闭连接。HEAD、1xx、204、304 及成功 CONNECT 等有特殊定界规则，不能机械套用普通带 body 响应。
+
 # 考察题目
 
 ## 1. 动手题
@@ -388,3 +413,32 @@ TCP 数据到达 → buffer 写入 → parse() 逐字节消费
 
 > [!note]- 参考答案
 > 检查 Content-Type、Content-Length 或分块编码、字符编码和响应体格式；HTTP 成功状态不代表业务数据满足客户端契约。
+
+## 3. 预测题
+
+```http
+GET /a HTTP/1.1
+Host: example.com
+
+HTTP/1.1 301 Moved Permanently
+Location: /b
+Content-Length: 0
+```
+
+1. 客户端会不会自动跟到 `/b`？换成 `307` 呢？
+2. 这个 301 响应能不能被中间代理缓存？缓存键里 `Vary` 起什么作用？
+
+> [!note]- 判分锚
+> 客户端是否自动跟随取决于配置；301 在满足缓存条件时可启发式缓存；307 语义上**保持原方法与请求体**，301/302 在历史实现里可能被改成 GET——这一点必须说出来。`Vary` 决定缓存键包含哪些请求头（如 `Accept-Encoding`），不设会让不同表示互相覆盖。
+
+## 4. 迁移题
+
+把“语义层 ≠ 连接层”用到长连接实现：
+
+1. 一条 HTTP/1.1 连接上连发两个请求，服务端靠什么判断第一个响应已经结束？
+2. 若响应既没有 `Content-Length` 也不是 `chunked`，接收方只能怎么处理？
+
+> [!note]- 判分锚
+> 对于允许消息体的普通响应，可按有效 `Content-Length` 或 `chunked` 结束块定界；二者均无时通常靠连接关闭定界，不能继续复用。HEAD、1xx、204、304 和成功 CONNECT 等另有特殊规则；请求缺少两者一般视为无消息体，不能套用响应规则。只答“看 \r\n\r\n”是把头结束当成消息结束，记 L1。
+
+> 相关：[[01-HTTP JSON and Middleware (HTTP JSON与中间件)]] · [[04-HTTP Service Design (HTTP 服务设计)]]

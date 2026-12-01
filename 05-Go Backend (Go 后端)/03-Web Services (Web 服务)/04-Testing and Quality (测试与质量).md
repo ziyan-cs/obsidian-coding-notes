@@ -108,6 +108,17 @@ func TestCreateTodo(t *testing.T) {
 > [!info]- 关联笔记
 > 测试策略与证据标准见 [Testing Strategy and Evidence (测试策略与证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/01-Testing Strategy and Evidence (测试策略与证据).md>)；本篇聚焦 table-driven test、httptest、race、fuzz 与 Go benchmark。
 
+# 测试失败时如何定位
+
+以标题校验为例，表驱动测试中 `" learn Go "` 断言归一化结果，空白和 81 个字符断言失败；还应补 80 个 Unicode 字符边界。`len([]rune(s))` 统计 Unicode 码点，不等同用户感知字符或字节长度，产品限制必须说明单位。将某个预期故意改错，确认测试确实失败，再撤销改动；否则“测试通过”可能只是没断言关键行为。
+
+分层验证：纯函数测试定位规则；Recorder 验证 handler 状态和 body，但不覆盖真实网络；真实数据库集成测试覆盖约束和事务；race 仅观察执行到的交错。fuzz 是持续尝试输入并检查不变量，不代表穷举；将反例保留为回归。
+
+## 自测：测试中 Sleep 一秒为何不可靠？
+
+> [!note]- 答案
+> 调度与机器负载不确定，一秒无法保证工作完成，也会拖慢测试。用 channel 或 WaitGroup 等同步，再用测试超时约束等待。
+
 # 考察题目
 
 ## 1. 动手题

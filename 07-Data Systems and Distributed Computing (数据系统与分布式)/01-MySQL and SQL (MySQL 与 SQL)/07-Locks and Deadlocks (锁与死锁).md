@@ -5,7 +5,7 @@ tags: [topic/concurrency, topic/consistency, topic/databases]
 ---
 
 > [!abstract] 本篇要点
-> InnoDB 的行锁锁的是索引记录；范围当前读在 RR 下可能使用 gap lock 或 next-key lock 保护区间。死锁不是靠等待自行解决，数据库会检测环并回滚一个事务，应用必须缩短事务、统一加锁顺序并正确重试。
+> InnoDB 的行锁锁的是索引记录；范围当前读在 RR 下可能使用 gap lock 或 next-key lock 保护区间。启用死锁检测时数据库会检测环并回滚一个事务；禁用检测时通常依赖锁等待超时，应用必须缩短事务、统一加锁顺序并正确重试。
 
 # 表锁、行锁与死锁
 
@@ -18,9 +18,9 @@ tags: [topic/concurrency, topic/consistency, topic/databases]
 | 锁定粒度 | 整张表 | 单行记录 |
 | 并发度 | 低（锁住整表） | 高（不同行不冲突） |
 | 加锁开销 | 小 | 大（维护每行锁信息） |
-| 死锁概率 | 低（不会交叉） | 高（行间循环等待） |
-| MySQL 引擎 | MyISAM、InnoDB | 仅 InnoDB |
-| DDL 操作 | 使用表锁 | 使用表锁（如 ALTER TABLE）|
+| 死锁概率 | 取决于锁顺序，表锁也可参与死锁 | 取决于访问顺序与竞争 |
+| MySQL 引擎 | MyISAM、InnoDB 等 | InnoDB 等支持记录级锁的引擎 |
+| DDL 操作 | 可能需要元数据锁等；具体阻塞取决于 DDL 算法与阶段 | 不等同于普通行锁 |
 
 **MyISAM vs InnoDB 锁差异：**
 ```
@@ -41,7 +41,7 @@ InnoDB：行锁 + 表锁
 -- 共享锁（S Lock）：允许其他事务读，阻塞写
 SELECT * FROM t WHERE id = 1 LOCK IN SHARE MODE;
 
--- 排他锁（X Lock）：阻塞其他事务的读和写
+-- 排他锁（X Lock）：阻塞冲突的锁定读和写；普通一致性读通常不被行锁阻塞
 SELECT * FROM t WHERE id = 1 FOR UPDATE;
 UPDATE t SET val = 10 WHERE id = 1;   -- 自动加 X 锁
 DELETE FROM t WHERE id = 1;            -- 自动加 X 锁
@@ -109,8 +109,7 @@ UPDATE t SET val = 10 WHERE name = 'Bob' AND age = 20;
   - 索引表空间 ID + 页号
   - 堆栈号（heap_no，定位到行）
 
-每个事务的行锁数量受 innodb_lock_wait_timeout 约束（默认 50s）
-每行锁内存开销约 20-40 字节
+innodb_lock_wait_timeout 限制等待时间而非锁数量；锁内存占用依版本、页和锁结构变化，不能套固定每行字节数。
 ```
 
 ```sql
@@ -120,7 +119,7 @@ SELECT * FROM performance_schema.data_locks\G
 SELECT * FROM performance_schema.data_lock_waits\G
 ```
 
-> [!tip]- **工程要点**：InnoDB 的行锁只有通过索引才能生效——没有索引的 WHERE 条件会退化为表锁，这是性能灾难的常见原因。大表 DELETE/UPDATE 操作尤其需要注意：一次操作影响 1 万行的范围更新会在短时间内加大量行锁，可能耗尽锁内存或引发大量锁等待。建议分批处理（如 LIMIT 1000 循环）。
+> [!tip]- **工程要点**：InnoDB 的记录锁基于索引；没有合适索引可能扫描并锁住大量记录，但不会因此自动升级为传统表锁。大表 DELETE/UPDATE 操作尤其需要注意：一次操作影响 1 万行的范围更新会在短时间内加大量行锁，可能耗尽锁内存或引发大量锁等待。建议分批处理（如 LIMIT 1000 循环）。
 
 # Gap and Next Key Locks (间隙锁与临键锁)
 
@@ -192,19 +191,19 @@ Next-Key Lock 锁定的范围是左开右闭区间：
 **举例：**
 ```sql
 -- RR 级别下
-SELECT * FROM user WHERE id = 5 FOR UPDATE;
+-- 假设 k 是非唯一索引且扫描实际采用 next-key lock
+SELECT * FROM user WHERE k = 5 FOR UPDATE;
 
--- Next-Key Lock 锁住的范围：(1, 5]
+-- 仅作为区间模型示意，某个 next-key lock 的范围可为 (1, 5]
 -- 包含两部分：
---   1. Record Lock：锁住 id=5 的记录（阻止其他事务修改/删除）
---   2. Gap Lock：锁住 (1,5) 间隙（阻止其他事务插入 id=2,3,4）
---
--- 不锁 (<1) 的间隙：其他事务可以在 id<1 的范围内插入（如 id=0）
+--   1. Record Lock：锁住二级索引中 k=5 的一条记录
+--   2. Gap Lock：保护该索引记录前的 (1,5) 间隙，阻止冲突插入
+-- 这只说明一个区间，不代表整个查询的全部锁；非唯一键还可能有多个 k=5 的记录。
 ```
 
 ## 唯一索引的特殊优化
 
-当 WHERE 条件命中**唯一索引**时，Next-Key Lock 退化为 **Record Lock**：
+当完整唯一索引等值查找**命中现有记录**时，通常可仅锁记录；未命中可能锁间隙，部分复合唯一键或范围条件不适用：
 
 ```sql
 -- id 是主键（唯一索引）
@@ -232,7 +231,7 @@ Gap Lock 是 RR 级别下锁争用的常见原因：
 解决方案：
   1. 缩小 WHERE 范围（如 id BETWEEN 11 AND 20）
   2. 如果业务允许，使用 RC 隔离级别 + ROW 格式 binlog
-  3. 在代码层面做唯一性校验而非依赖 Gap Lock
+  3. 用数据库唯一约束保障唯一性；应用先查再插不能替代原子约束
 ```
 
 ## 索引访问与锁范围
@@ -248,7 +247,7 @@ Gap Lock 是 RR 级别下锁争用的常见原因：
 
 > [!question]- 锁范围检查
 > - **常见误区**：把范围扫描和唯一索引完整等值查找混为一谈；以为 gap lock 锁的是记录本身；把无索引扫描说成“行锁升级为表锁”。
-> - **自测**：1) 为什么唯一索引等值查询能退化为 Record Lock？ 2) 索引 1,5,10 上 `WHERE id=5 FOR UPDATE` 的 Next-Key Lock 锁哪些范围？
+> - **自测**：1) 为什么唯一索引等值查询能退化为 Record Lock？ 2) 索引 1,5,10 上 `WHERE id=5 FOR UPDATE` 命中主键时通常锁什么？若 id 不存在又可能如何？
 >
 >
 
@@ -294,7 +293,7 @@ InnoDB 通过**等待图（Wait-for Graph）** 检测死锁：
 **检测机制：**
 - 每次事务请求锁且需要等待时，InnoDB 检测是否形成环
 - 如果在等待图中发现环 → 死锁
-- InnoDB 选择**回滚代价最小的事务**（undo log 较少的那个）作为牺牲品
+- InnoDB 选择**通常较小的事务（按修改行数等估计）**（undo log 较少的那个）作为牺牲品
 
 ## 死锁信息查看
 
@@ -357,7 +356,7 @@ while (retry_count > 0) {
 -- 好的做法（所有事务按 id 升序加锁）
 事务 A: UPDATE t SET val=1 WHERE id=1; UPDATE t SET val=2 WHERE id=2;
 事务 B: UPDATE t SET val=2 WHERE id=1; UPDATE t SET val=2 WHERE id=2;
--- 先锁小 id，再锁大 id → 不会形成循环等待
+-- 先锁小 id，再锁大 id → 消除该两行例子的顺序反转；其他索引和资源仍可能死锁
 ```
 
 **2. 减少锁持有时间**
@@ -393,13 +392,27 @@ SET GLOBAL innodb_print_all_deadlocks = ON;
 
 -- 监控锁等待超时
 SHOW VARIABLES LIKE 'innodb_lock_wait_timeout';
--- 默认 50 秒，超过自动回滚
+-- 默认通常为 50 秒；超时默认回滚当前语句，不一定回滚整个事务，应用应显式回滚整个事务
 
 -- 查看当前锁等待
 SELECT * FROM sys.innodb_lock_waits\G
 ```
 
 > [!tip]- **工程要点**：死锁是并发写入中需要设计处理的正常失败路径，但重试次数、退避策略和是否可安全重试必须由业务幂等性决定。统一锁顺序、缩短事务、优化索引能降低概率；检测代价和响应时间取决于负载与锁图，不能承诺“毫秒级”。
+
+# 两会话复现死锁（仅隔离测试实例）
+
+在专用测试库建 `CREATE TABLE lock_demo (id INT PRIMARY KEY, v INT NOT NULL) ENGINE=InnoDB; INSERT INTO lock_demo VALUES (1,0),(2,0);`。两个会话均先 `START TRANSACTION`：A 更新 id=1，B 更新 id=2；A 更新 id=2 后等待，再让 B 更新 id=1。启用死锁检测时通常一方收到 1213 并整事务回滚，另一方继续；提交幸存事务并读取两行验证。不要把执行顺序写成同一会话串行脚本。若检测关闭，可能依赖超时；1205 默认只回滚语句，应用宜主动回滚整个事务。
+
+重试必须从事务开头重读重算，限制次数并退避；外部支付或发消息不能盲目随事务重放，需幂等键和可靠投递。统一顺序只消除相关资源的反序环，索引、外键与其他资源仍可能死锁。下面是等待图**模型模拟**，不是数据库锁实现：
+
+```python
+waits = {'A': 'B', 'B': 'A'}
+assert waits[waits['A']] == 'A'
+waits.pop('B')  # 模拟回滚 B，解除等待环
+assert 'B' not in waits
+print('cycle detected; simulated victim B')
+```
 
 # 考察题目
 

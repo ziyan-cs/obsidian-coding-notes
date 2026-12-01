@@ -109,3 +109,34 @@ sendfile 被称为零拷贝，是否代表完全没有任何数据复制？
 
 > [!note]- 参考答案
 > 不是，通常指减少用户态与内核态之间的拷贝；设备、协议栈和具体内核路径仍可能复制或处理数据，适用性受文件来源、TLS 等条件限制。
+
+# 可复现实验：文件直送 socket
+
+Linux/Python 3，socketpair 模拟本机连接；使用小文件避免同步发送时填满 socket 缓冲导致死锁，校验完整内容并检查文件偏移。非阻塞及大文件需要并发接收、短传输和 EAGAIN 状态机，此实验不测网卡、DMA、TLS 或吞吐。
+
+```python
+import os, socket, tempfile
+payload = b'zero-copy-demo\n' * 20
+with tempfile.TemporaryFile() as f:
+    f.write(payload); f.flush(); f.seek(0)
+    a, b = socket.socketpair()
+    try:
+        offset = 0
+        while offset < len(payload):
+            n = os.sendfile(a.fileno(), f.fileno(), offset, len(payload) - offset)
+            if n == 0:
+                raise RuntimeError('文件提前 EOF')
+            offset += n
+        data = b''
+        while len(data) < len(payload):
+            part = b.recv(len(payload) - len(data))
+            if not part: raise RuntimeError('连接提前关闭')
+            data += part
+        assert data == payload and f.tell() == 0
+        assert os.sendfile(a.fileno(), f.fileno(), len(payload), 1) == 0
+        print('bytes=', len(data), 'contents=OK offset_argument_preserves_file_position=OK EOF=0')
+    finally:
+        a.close(); b.close()
+```
+
+自测：为什么 EOF 时返回 0 不能当成完整发送？答：请求范围可能超出文件，必须核对实际发送量；显式 offset 不改变输入文件当前偏移。

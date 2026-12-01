@@ -22,7 +22,7 @@ tags: [topic/networking, topic/reliability]
 
 # 流量控制：滑动窗口
 
-接收方在每个 ACK 中携带 **rwnd（接收窗口）** 字段，告知发送方自己还能接收多少字节。
+接收方在 TCP 头部通告窗口；窗口字段可通过协商的窗口扩大选项缩放，表示从确认位置起可接收的序列空间，并不总等于物理缓冲区当前空闲字节。
 
 ```
 接收方缓冲区：[ 已消费 | 已收到待消费 | 可接收空间(rwnd) | ... ]
@@ -114,6 +114,33 @@ ssthresh 依规范缩减；cwnd 回到 loss window，经典模型约为 1 MSS
 |BBR（带宽/RTT 模型）|估计瓶颈带宽与最小 RTT，行为取决于版本、队列和竞争流；不能断言任何随机丢包网络都更好|
 
 [RFC 5681: TCP Congestion Control](https://www.rfc-editor.org/rfc/rfc5681.html) · [RFC 8985: RACK-TLP](https://www.rfc-editor.org/rfc/rfc8985.html)
+
+# 实验：累计确认与窗口预算
+
+以下是协议概念模型，不发送网络包：收到字节区间 `[0,3)` 和 `[6,9)` 时累计 ACK 仍指向 3；补上缺口后推进到 9。可新发预算按简单窗口模型计算，不能用来替代真实 TCP 的 SACK、拥塞算法和抓包。
+
+```python
+received = set(range(0, 3)) | set(range(6, 9))
+def ack():
+    n = 0
+    while n in received: n += 1
+    return n
+print('gap ACK:', ack())
+received.update(range(3, 6))
+print('filled ACK:', ack())
+rwnd, cwnd, flight = 8000, 5000, 3000
+print('new bytes:', max(0, min(rwnd, cwnd) - flight))
+print('zero window:', max(0, min(0, cwnd) - flight))
+```
+
+预期 `3`、`9`、`2000`、`0`；最后一项是零窗口反例。发送方可能发零窗口探测，不意味着可正常继续发送业务数据。TCP 的 ACK 表明对端 TCP 已接收字节，不等于对端应用已处理或持久化。
+
+## 自测：可靠性与边界
+
+已确认到 100，先收到 200–299、再收到 100–199，累计 ACK 如何变化？接收窗口很大但拥塞窗口已满能继续发吗？
+
+> [!note]- 参考答案
+> 假定序号为字节且区间含端点，前者 ACK 仍为 100，后者推进到 300；若其他条件不变且在途数据已达 cwnd，不能继续发送新的普通数据。SACK 可另行报告已收到的不连续区间。
 
 # 考察题目
 

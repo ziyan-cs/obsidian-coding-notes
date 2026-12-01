@@ -100,6 +100,31 @@ int main() {
 
 参考：[C++ 标准草案：常量表达式](https://eel.is/c++draft/expr.const)、[立即函数](https://eel.is/c++draft/dcl.constexpr)。
 
+# 实战：同一函数的两种求值上下文
+
+C++20 示例用 `static_assert` 强制常量求值，并通过命令行参数个数构造运行期输入。正常执行无额外参数，结果为 9。
+
+```cpp
+#include <cassert>
+constexpr int triple(int x) { return x * 3; }
+consteval int fixed_triple(int x) { return x * 3; }
+static_assert(triple(3) == 9 && fixed_triple(3) == 9);
+int main(int argc, char**) {
+    int runtime = argc + 2;
+    assert(triple(runtime) == runtime * 3);
+    // fixed_triple(runtime); // 非常量实参：应编译失败
+}
+```
+
+注释中的负例可单独取消注释验证；运行时路径可被优化器提前计算，但这种优化不等于语言规则要求常量求值。此示例只用小整数，避免有符号溢出。
+
+## 自测：先推导再运行
+
+在 main 取消 fixed_triple(runtime) 的注释会怎样？
+
+> [!note]- 核对答案
+> 编译失败：立即函数调用要求常量表达式，而 runtime 来自 argc。triple(runtime) 则是合法的普通调用。
+
 # 考察题目
 
 ## 1. 动手题

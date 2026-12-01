@@ -48,6 +48,23 @@ tags: [topic/performance, topic/project-delivery, topic/testing]
 > [!info]- 关联笔记
 > 项目证据包分别按 [Testing Strategy and Evidence (测试策略与证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/01-Testing Strategy and Evidence (测试策略与证据).md>)、[Performance Benchmarking and Profiling (性能基准与剖析)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/04-Performance Benchmarking and Profiling (性能基准与剖析).md>) 与 [Release Verification and Quality Gates (发布验证与质量门禁)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/07-Release Verification and Quality Gates (发布验证与质量门禁).md>) 的标准组织；本篇负责把它们收敛为可演示、可复核的交付物。
 
+# 示例：从验收条件到可复核证据
+
+以下是**教学模型，非真实项目结果**，沿用短链接契约：创建接受 HTTP(S)，过期瞬间返回 404，重复创建默认生成新短码。先固定时钟并测试过期前、等于过期时刻及之后；再测非法 scheme 和不存在的短码。持久化阶段还要重启进程验证数据存续，并注入提交后响应丢失，检查重试是否符合约定，而不是假定它天然幂等。
+
+| 问题 | 实验与证据 | 不能由此推出 |
+| --- | --- | --- |
+| 功能是否符合契约 | 保存测试命令、输入、断言和原始输出，覆盖正常/边界/失败 | 样例通过不代表所有并发交错正确 |
+| 性能是否达标 | 同一数据集和环境下记录基线及改动后多次运行；记录发出与完成的请求、错误、延迟分位、资源和客户端饱和情况 | 单次峰值或仅成功请求延迟不能代表整体体验 |
+| 是否可恢复 | 明确注入点、预期响应、恢复动作，保留日志及恢复后检查 | 人为模拟不能证明所有生产故障都可恢复 |
+
+例如约定目标负载 100 请求/秒、持续 60 秒，是**计划施加负载**，不是服务已完成 6000 次成功请求的证据；还要实测客户端实际发出数、服务成功数、错误与超时。闭环并发压测随延迟增大可能降低实际到达率；若要求固定到达率，使用能记录计划/实际发出与排队延迟的负载模式，并检查客户端是否饱和。分位数写清统计窗口和是否包含失败/超时；不要把各次 P99 简单平均称为总体 P99。
+
+> [!question]- 自测
+> 两次运行成功吞吐相近，但第二次超时显著增加，能否宣称性能相同？
+>
+> 不能；应比较实际发出负载、成功与失败数、延迟分布、环境与客户端瓶颈，并保留原始记录。吞吐相近不意味着成功率或用户体验相同。
+
 # 考察题目
 
 ## 1. 动手题

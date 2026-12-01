@@ -92,6 +92,41 @@ int main() {
 
 **参考资料：** [01-Sequence Containers (顺序容器)](<../04-STL and Data Structures (STL 与数据结构)/01-Sequence Containers (顺序容器).md>) · 规范依据：[string_view](https://eel.is/c++draft/string.view)、[文件流](https://eel.is/c++draft/fstream)
 
+# 按行解析：区分读到空行与读不到行
+
+`getline` 成功读到空行时返回的流仍可用，`line` 为空；到达文件末尾且没有再读到字符时提取失败，循环结束。读取成功不等于内容合法，字段提取也要单独检查。下面约定每行恰好是一个可表示的 `int` 和一个不含空白的名字；额外字段、空行或数字溢出都判为非法。
+
+```cpp
+#include <iostream>
+#include <sstream>
+#include <string>
+
+int main() {
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream fields{line};
+        int id{};
+        std::string name, extra;
+        if (!(fields >> id >> name) || (fields >> extra))
+            std::cout << "invalid\n";
+        else
+            std::cout << id << ":" << name << '\n';
+    }
+    return std::cin.bad() ? 1 : 0;
+}
+```
+
+编译 `g++ -std=c++17 -Wall -Wextra -Wconversion rows.cpp -o rows`；输入 `12 Ada`、空行、`x Bob`、`2 Bob extra` 四行，依次输出 `12:Ada`、`invalid`、`invalid`、`invalid`。结束输入用 EOF；仅用 `bad()` 报告底层读错误，正常 EOF 不是错误。
+
+这里 `getline` 不限制行长度，来自不可信客户端时应在读取阶段实施长度上限，而不是先无限读入再检查；若名字需要包含空格，则必须重新定义字段边界，例如明确分隔符和转义规则。UTF-8 文本的字节长度也不等于字符数。
+
+## 边界练习：扩容与借用
+
+一个 `vector` 保存了 `&v[0]`，随后 `push_back` 导致重新分配。此时还能解引用旧指针吗？如果未重新分配呢？
+
+> [!note]- 参考答案
+> 重新分配后旧指针失效，解引用是未定义行为；未重新分配时已有元素的指针和引用仍有效，但原来的 `end()` 迭代器失效。不能在操作前只看 `size()` 猜测是否重新分配。
+
 # 考察题目
 
 ## 1. 动手题

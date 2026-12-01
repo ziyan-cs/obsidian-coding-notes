@@ -66,6 +66,48 @@ Go API service ---- database
 > [!info]- 关联
 > - 并发工具：[04-Async IO and Concurrency (异步 I-O 与并发)](<./04-Async IO and Concurrency (异步 I-O 与并发).md>)
 
+
+# 一个可运行的进程协议
+
+Python 既可作为调用方也可先模拟被调用方，先验证协议再替换为 Go/C++ 实现。以下是完整 Python 3.11+ 脚本：子进程每次读取一个 JSON 行，返回版本与结果；stdout 只放协议，诊断应写 stderr。运行会检查成功、缺字段和版本不支持。此示例仅用于可信的小输入，不是公网服务。
+
+```python
+import json
+import subprocess
+import sys
+
+worker = r"""
+import json, sys
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+        if not isinstance(msg, dict) or type(msg.get('version')) is not int or msg['version'] != 1:
+            raise ValueError('unsupported version')
+        value = msg.get('value')
+        if type(value) is not int or not 0 <= value <= 100:
+            raise ValueError('invalid value')
+        reply = {'version': 1, 'result': value * 2}
+    except (ValueError, TypeError):
+        reply = {'version': 1, 'error': 'invalid_request'}
+    print(json.dumps(reply), flush=True)
+"""
+
+def call(message):
+    completed = subprocess.run(
+        [sys.executable, '-c', worker], input=json.dumps(message) + '\n',
+        text=True, encoding='utf-8', capture_output=True, timeout=2, check=True,
+    )
+    return json.loads(completed.stdout)
+
+assert call({'version': 1, 'value': 3}) == {'version': 1, 'result': 6}
+assert call({'version': 1})['error'] == 'invalid_request'
+assert call({'version': 2, 'value': 3})['error'] == 'invalid_request'
+print('process contract OK')
+```
+
+`timeout` 到期表示调用方等待结束，不证明子进程此前没有副作用；`subprocess.run` 超时会终止并等待其直接子进程，但不保证清理其自行启动的后代。生产协议还需限制输入输出大小、处理非零退出与格式错误，明确最大整数、换行转义及幂等性；示例每次创建新进程，没有测量性能，也未实际运行 Go 或 C++。
+
+
 # 考察题目
 
 ## 1. 动手题
@@ -81,3 +123,10 @@ Go API service ---- database
 
 > [!note]- 参考答案
 > 直接绑定可能引入 ABI、内存所有权和崩溃传播问题；进程/协议隔离较强但有序列化和运维成本。应先定义数据、错误、超时和版本契约。
+
+## 3. 边界自测
+
+把调用方换成 Go，是否可以直接传 Python 对象的内存地址？
+
+> [!note]- 参考答案
+> 不可以：进程地址空间和对象表示独立，应按双方约定编码为字节并校验；即使同进程 FFI，也必须明确 ABI 与所有权。

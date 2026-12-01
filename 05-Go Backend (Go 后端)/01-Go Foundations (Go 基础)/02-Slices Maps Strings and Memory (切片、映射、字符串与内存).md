@@ -5,7 +5,7 @@ tags: [language/go, topic/resource-management]
 ---
 
 > [!abstract] 本篇要点
-> slice、map 和 string 都是小型描述值而非“完整数据本体”；复制描述值可能继续共享底层存储，容量、别名与生命周期必须显式推理。
+> slice 和 map 的副本可能共享底层状态；string 是不可变字节序列，容量、别名与生命周期必须显式推理。
 
 # Array 与 Slice
 
@@ -80,6 +80,31 @@ Go 类型系统不直接表达唯一所有权，因此文档必须说明：函�
 4. 处理含中文、emoji 和非法 UTF-8 的 string，比较字节、rune 与显示字符。
 
 **参考资料：** [Go Slices: usage and internals](https://go.dev/blog/slices-intro) · [Strings, bytes, runes and characters in Go](https://go.dev/blog/strings) · [Go Memory Model](https://go.dev/ref/mem)
+
+# 动手：区分切片长度、容量和底层数组
+
+保存并运行下列完整程序。`x` 和 `y` 的长度都为 1；容量为 2 的 `x` append 复用数组，`y` 的容量为 1 因而必须分配新数组。调用者的 slice 长度不会因为函数内 append 自动增长。
+
+```go
+package main
+import "fmt"
+func add(s []int) { s = append(s, 9) }
+func main() {
+    a := []int{1, 2}
+    x, y := a[:1:2], a[:1:1]
+    add(x)
+    fmt.Println(len(x), a[1]) // 1 9
+    a[1] = 2
+    add(y)
+    fmt.Println(len(y), a[1]) // 1 2
+}
+```
+
+三下标表达式 `a[low:high:max]` 将容量限制为 `max-low`，不能使已有元素变成独立副本；如需独立修改，应复制元素。复制 slice 的元素若本身是指针、slice 或 map，仍只是浅复制。空 nil slice 和非 nil 空 slice 的长度都为零，但比较 nil 和某些编码结果可能不同。
+
+> [!question]- 自测与答案
+> 1. 为什么 `add(x)` 后不能直接读取 `x[1]`？**长度仍为 1**；如契约允许，可先重新切片至容量内。
+> 2. `make([]int, 2, 4)` 后 append 一个 7 得到什么？**[0 0 7]**，前两个元素已存在。
 
 # 考察题目
 

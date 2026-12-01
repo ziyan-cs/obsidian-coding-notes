@@ -85,3 +85,36 @@ project/
 
 > [!note]- 参考答案
 > 入口、依赖、配置、错误处理、测试和说明可从干净环境复现；质量检查覆盖格式、lint、类型和关键行为，避免只在开发者机器上可用。
+
+# 跟做：最小可执行质量基线
+
+下例只用标准库，保存为 `check_positive.py`；成功退出码 0，参数缺失或非法为 2。先运行 `python check_positive.py 3`，再运行 `python check_positive.py -1`（预期失败）；调用方应检查退出码，而非只看文本。此例展示入口与规则分离，不等于完整打包项目。
+
+```python
+import argparse
+
+def positive(value: int) -> int:
+    if value <= 0:
+        raise ValueError("value must be positive")
+    return value
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("value", type=int)
+    args = parser.parse_args()
+    try:
+        print(positive(args.value))
+    except ValueError as exc:
+        parser.error(str(exc))
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+给现有 Python 项目选定并固定 pytest、ruff、mypy 等开发工具版本；例如安装后运行 `python -m ruff format --check .`、`python -m ruff check .`、`python -m mypy src`、`python -m pytest`。`src` 必须是实际源码目录，规则及类型配置按项目定义；这几条命令本身既不安装项目也不生成锁文件。构建 wheel 后，应在另一个干净环境安装 wheel，并从源码目录之外调用入口，才能避免意外导入源码掩盖漏打包。
+
+> [!question]- 自测与答案
+> 为什么源码目录内冒烟通过不能证明 wheel 正确？
+>
+> Python 可能从当前目录导入源码而不是已安装产物；wheel 可能漏了模块或资源。切到项目外，在干净环境安装产物并运行入口才能检验该边界。

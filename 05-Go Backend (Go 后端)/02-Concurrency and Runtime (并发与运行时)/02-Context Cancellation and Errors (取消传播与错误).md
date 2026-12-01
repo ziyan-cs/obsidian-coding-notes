@@ -124,3 +124,38 @@ HTTP 请求取消后，下游查询仍继续运行，最常见的缺口是什么
 
 > [!note]- 参考答案
 > 调用链没有传递同一个 context，或阻塞操作不支持取消；每层传递 deadline/cancel，创建者负责调用 cancel，并验证任务和连接最终退出。
+
+
+# 从请求到下游：边界与反例
+
+context 的取消是通知，不会强行终止 goroutine、撤销已提交事务或保证远端没有收到请求。超时后重试写操作可能重复执行，应先设计幂等键或查询最终状态。传给库的 context 要贯穿整个阻塞调用；仅在调用前检查一次 `ctx.Err()` 不能中断后续不支持取消的调用。父 deadline 比子 timeout 更早时，子任务受更早的截止时间约束。
+
+上面的 `work` 的 select 在定时器和取消同时就绪时可选任一分支；示例里的“通常”不是严格时序保证。`errgroup` 片段是调用示意而非完整程序；其派生 context 在首个任务失败或 `Wait` 返回时取消，不能在 `Wait` 后继续用于后续工作。
+
+## 可执行取消测试
+
+将本篇最小取消示例保存为 `work.go`，以下保存为 `work_test.go`，执行 `go mod init example.com/lesson`（已有模块则跳过）及 `go test -race -v`。该测试使用已取消的 context，验证取消错误；并发取消与真实网络/数据库驱动仍需单独集成测试。
+
+```go
+package lesson
+
+import (
+    "context"
+    "errors"
+    "testing"
+)
+
+func TestWorkCanceled(t *testing.T) {
+    ctx, cancel := context.WithCancel(context.Background())
+    cancel()
+    if err := work(ctx); !errors.Is(err, context.Canceled) {
+        t.Fatalf("expected canceled, got %v", err)
+    }
+}
+```
+
+## 自测与答案
+
+1. 子 context 取消会取消父 context 吗？> 答：不会；父取消才向子孙传播。
+2. `WithTimeout` 返回的 cancel 为何即使成功也要调用？> 答：及时释放计时器及父子关联资源，不必等到 deadline。
+3. 下游写入超时是否一定没有成功？> 答：不一定；结果可能未知，重试前要保证幂等或核实状态。

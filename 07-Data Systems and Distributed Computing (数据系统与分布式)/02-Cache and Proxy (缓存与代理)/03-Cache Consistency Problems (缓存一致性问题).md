@@ -85,14 +85,19 @@ bitmap: [1, 0, 0, 1, 0, 0, 1, 0]
 // k = (9.58×10⁶ / 10⁶) * 0.693 ≈ 6.6 ≈ 7 个哈希函数
 ```
 
+过滤器返回不存在仅说明该元素未被正确加入当前过滤器；若数据库先有数据但过滤器漏同步、未完成初始化或过滤器丢失，不能据此断言数据库不存在。
+
 ### Redis 中使用布隆过滤器
 
 ```bash
+BF.RESERVE bloomfilter 0.01 10000  # 先创建过滤器（需要 RedisBloom）
 BF.ADD bloomfilter key1      # 添加元素
 BF.EXISTS bloomfilter key1   # 检查是否存在 → (integer) 1
-BF.EXISTS bloomfilter key99  # → (integer) 0
-BF.RESERVE bloomfilter 0.01 10000  # 创建（误判率1%，容量10000）
+BF.EXISTS bloomfilter key99  # 未插入时可能返回 0，也可能因假阳性返回 1
+
 ```
+
+参见 [Redis BF.EXISTS 官方说明](https://redis.io/docs/latest/commands/bf.exists/)。
 
 ## 其他方案
 
@@ -113,7 +118,7 @@ if (id <= 0 || id > MAX_VALID_ID) {
 > |------|------|
 > | 缓存穿透的本质 | 查不存在的数据，每次都穿到 DB |
 > | 布隆过滤器不能做什么 | 无法删除、有误判率、需要预知容量 |
-> | 误判率怎么控制 | 增大 bitmap 或增加哈希函数 |
+> | 误判率怎么控制 | 给定容量和插入量时按最优 k 选择；哈希函数过多也会升高误判率 |
 > | 缓存空值的风险 | 空 key 过多可设短 TTL + 定期清理 |
 >
 
@@ -145,6 +150,8 @@ if (id <= 0 || id > MAX_VALID_ID) {
 
 ### 方案 1：互斥锁（Mutex Key）
 
+> [!danger] 以下是错误反例，不可直接使用：SETNX 不能附带 TTL、固定 token 会误删锁、递归无界。安全边界见本篇「可重复的交错」。
+
 ```cpp
 // 伪代码：只让一个线程去 DB 回源
 string get(string key) {
@@ -169,6 +176,8 @@ string get(string key) {
 **缺点：** 阻塞其他请求，引入锁竞争，可能影响吞吐量。
 
 ### 方案 2：逻辑过期（提前主动刷新）
+
+> [!danger] 以下是错误反例：同样存在 SETNX 的 TTL、锁所有权和过期回填问题；还未处理缓存缺失与刷新失败。
 
 ```cpp
 // 缓存中存 value + 逻辑过期时间，而不是依赖 Redis TTL
@@ -210,7 +219,7 @@ while (true) {
     for (auto& hotKey : hotKeys) {
         string value = db.query(hotKey);
         redis.set(hotKey, value);  // 不设 TTL
-        sleep(60);  // 每分钟刷新一次
+        sleep(60);  // 每个 key 后等待 60 秒；单个 key 的周期还受 key 数和查询耗时影响
     }
 }
 ```
@@ -219,9 +228,9 @@ while (true) {
 
 | 方案 | 复杂度 | 数据一致性 | 并发能力 | 适用场景 |
 |------|--------|-----------|---------|---------|
-| 互斥锁 | 低 | 强 | 低（串行回源） | 并发不高的场景 |
+| 互斥锁 | 中 | 仍可能读旧 | 回源受限 | 并发不高的场景 |
 | 逻辑过期 | 中 | 弱（可能读旧） | 高（无阻塞） | 高并发、可接受短暂不一致 |
-| 永不过期 + 后台刷新 | 低 | 最终一致 | 极高 | 真正的热点 key |
+| 永不过期 + 后台刷新 | 中 | 仅在刷新最终成功等前提下收敛 | 极高 | 真正的热点 key |
 
 > [!example]- 题型索引
 > | 题型 | 要点 |
@@ -233,7 +242,7 @@ while (true) {
 >
 
 > [!tip]- **工程要点**
-> 热点 key 的识别可以写入时标记（如 `hincrby hotkey_count` 计数），或在代理层（如 Codis/Twemproxy）统计访问频率。实际生产中逻辑过期 + 后台刷新是最常用的方案。
+> 热点 key 的识别可以写入时标记（如 `hincrby hotkey_count` 计数），或在代理层（如 Codis/Twemproxy）统计访问频率。应按可接受陈旧时间、刷新失败和并发负载选择方案。
 
 >
 >
@@ -339,6 +348,26 @@ string getWithDegrade(string key) {
 
 >
 
+
+# 可重复的交错：删除后仍可能读旧
+
+下面是**本地内存模拟**，不连接数据库或 Redis。读线程在数据库提交前取到旧值，却在写线程删除缓存后才回填，断言说明“先写库再删缓存”不是线性一致性保证。
+
+```python
+db = {'value': 'old'}
+cache = {}
+read_result = db['value']       # 读者 miss 后查库，暂停
+db['value'] = 'new'             # 写者提交
+cache.pop('value', None)        # 写者删缓存
+cache['value'] = read_result    # 读者迟到回填
+assert db['value'] == 'new' and cache['value'] == 'old'
+print('db=new cache=old')
+```
+
+失效消息可靠投递和重试可处理删除失败，但不能单独消除此交错；TTL 限制的是从最后一次陈旧回填起的存活时间，前提是确实设置且不会无限续期。需要更强保证时，可用版本号加原子比较写入并维护不会随缓存删除丢失的版本水位；也可考虑读写串行化，明确可用性与成本。
+
+上文互斥锁代码是**错误反例**：`SETNX` 不能附带 TTL；递归重试无界，固定 token 的 `DEL` 会误删新 owner 的锁。实际须以 `SET key token NX PX timeout` 原子获取、唯一 token 原子比较删除，限制等待并在回源后再次检查；即使如此租约到期后的旧持有者仍可能回填，需版本/fencing 或其他协议。逻辑过期也必须处理缓存缺失、刷新失败及最大陈旧时间。标准 Bloom 不产生假阴性只在插入完整、位数组未丢失且读写一致等前提下成立；新增数据库记录与过滤器更新之间的空窗也可能误拒绝。
+
 # 考察题目
 
 ## 1. 动手题
@@ -354,3 +383,5 @@ string getWithDegrade(string key) {
 
 > [!note]- 参考答案
 > 击穿是热点键失效导致集中回源；穿透是不存在键反复回源；雪崩是大量键同时失效。分别考虑互斥/预热、空值或过滤、过期抖动和限流。
+
+> 相关：[[02-Redis Cache Patterns (Redis 缓存模式)]]

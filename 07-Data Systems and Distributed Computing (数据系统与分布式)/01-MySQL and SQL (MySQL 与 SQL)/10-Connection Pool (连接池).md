@@ -29,13 +29,15 @@ MYSQL_ROW row;
 while ((row = mysql_fetch_row(result))) {
     // 处理行数据
 }
-mysql_free_result(result);
+mysql_free_result(result);  // SELECT 成功且 result 非 NULL 时；调用方还须检查各步错误
 
 // 关闭连接
 mysql_close(conn);
 ```
 
 # 连接池核心设计
+
+以下 C 代码是结构示意而非完整可运行池；须检查所有 API 返回值、边界和资源释放，禁止将示意代码直接投入生产。
 
 数据库连接池的核心与通用网络连接池类似，但增加了 MySQL 特有的检查机制：
 
@@ -69,7 +71,7 @@ typedef struct db_connection_pool {
 
 # 连接有效性检查
 
-MySQL 连接可能因为网络超时、服务器重启等原因断开。使用前需要 ping：
+MySQL 连接可能因为网络超时、服务器重启等原因断开。可根据空闲时长或策略在借出前检查；ping 成功也不能保证后续查询成功：
 
 ```c
 // MySQL 自带的 ping 命令
@@ -85,11 +87,12 @@ int db_conn_alive(db_connection *conn) {
 // 或者在获取连接时执行一个轻量查询
 int db_conn_validate(db_connection *conn) {
     if (mysql_query(conn->mysql, "SELECT 1") != 0) {
-        // 连接有问题，尝试重连
-        if (mysql_ping(conn->mysql) != 0) {
-            return 0;  // 重连失败
-        }
+        // 查询失败后不能把 ping 成功当成查询成功；丢弃或按错误分类处理。
+        return 0;
     }
+    MYSQL_RES *result = mysql_store_result(conn->mysql);
+    if (result == NULL) return 0;  // SELECT 1 应有结果；失败则丢弃连接
+    mysql_free_result(result);     // 消费并释放结果，才能继续使用该连接
     return 1;
 }
 ```
@@ -118,7 +121,7 @@ db_connection_pool *pool_create(const char *host, int port,
     for (int i = 0; i < min; i++) {
         db_connection *conn = &pool->connections[pool->current_size++];
         conn->mysql = create_mysql_connection(pool);
-        conn->is_alive = 1;
+        conn->is_alive = (conn->mysql != NULL);  // 失败时应回滚计数并清理，示意代码未实现
         pool->idle_count++;
     }
     return pool;
@@ -225,6 +228,41 @@ auto conn = take_idle_connection();
 
 - [MySQL C API](https://dev.mysql.com/doc/c-api/8.4/en/)
 - [MySQL 8.4 Reference Manual: Server System Variables](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html)
+
+# 一次借还如何隔离请求
+
+请求 A 借到连接后开启事务、修改会话变量；即使 A 抛错，归还路径也必须尝试回滚并重置会话。重置失败的连接销毁而非交给 B，避免 B 看见 A 的事务或配置。重置能力依驱动版本而异；临时表、用户变量、预处理语句等也属于会话状态。建连失败不能增加可用连接计数。网络超时后提交是否成功可能未知，不能未经业务幂等设计就重试整个事务。
+
+下面仅模拟池上限、等待超时和异常归还，不连接 MySQL，不验证真实驱动重置或线程安全：
+
+```python
+from contextlib import contextmanager
+from queue import Queue, Empty
+pool = Queue(maxsize=1)
+pool.put('connection-1')
+@contextmanager
+def lease():
+    try:
+        conn = pool.get(timeout=0.01)
+    except Empty:
+        raise TimeoutError('pool exhausted')
+    try:
+        yield conn
+    finally:
+        pool.put(conn)  # 模拟归还；真实连接须先回滚、重置或销毁
+try:
+    with lease():
+        try:
+            with lease():
+                pass
+        except TimeoutError:
+            print('second borrower timed out')
+        raise ValueError('request failed')
+except ValueError:
+    pass
+assert pool.qsize() == 1
+print('lease returned after error')
+```
 
 # 考察题目
 

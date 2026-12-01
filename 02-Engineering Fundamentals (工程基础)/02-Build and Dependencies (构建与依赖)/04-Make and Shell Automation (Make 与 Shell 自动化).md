@@ -117,6 +117,45 @@ make -j           # 验证声明的并行关系
 
 CMake 更适合跨平台项目声明目标和配置依赖；其生成器可选择 Ninja、Make、Visual Studio 等。直接手写 GNU Makefile 有助于理解图和增量构建，也适合简单 Unix 项目；不应把 GNU Make 专用命令塞进所有平台的 CMake 项目。
 
+# 补全示例并验证增量图
+
+为上面的 Makefile 提供输入；目录不存在时先创建 `src` 与 `include`，文件内容如下：
+
+```cpp
+// include/util.hpp
+#pragma once
+int value();
+```
+
+```cpp
+// src/util.cpp
+#include "util.hpp"
+int value() { return 42; }
+```
+
+```cpp
+// src/main.cpp
+#include "util.hpp"
+#include <iostream>
+int main() { std::cout << value() << '\n'; }
+```
+
+保存前文 Makefile 后执行 `make -j2 test`，程序输出 `42`；再执行 `make -n` 应没有编译命令。修改头文件（例如追加注释）并执行 `make -j2`，两个包含它的 `.cpp` 应重编并重新链接；只修改 `src/util.cpp` 时应仅重编 `util.o` 并重新链接。文件系统时间戳分辨率可能使极短间隔的修改不可见，应确保 mtime 实际变化后重试。
+
+`make` 的规则基于文件时间戳而不是源文件内容哈希：改变编译器或 `CXXFLAGS` 未必自动使旧对象过期，应在构建图中显式建模配置变化，或使用独立构建目录/安全清理。上例 `:=` 会覆盖环境中的同名值（命令行赋值仍可覆盖），复制时不要误以为自动叠加原有 flags。
+
+管道失败可以在 Bash 中用以下命令验证；`if` 捕获非零状态，因此不会遮蔽失败，也不会让交互式 shell 退出：
+
+```bash
+if bash -o pipefail -c 'false | true'; then
+  printf 'unexpected success\n'
+else
+  printf 'pipeline failed as expected\n'
+fi
+```
+
+没有 `pipefail` 时此管道通常返回最后一个 `true` 的状态；开启后前段失败会被反映在管道状态中。它并不解决 `set -e` 的所有上下文例外。
+
 # 检查理解
 
 1. 为什么缺少头文件依赖会导致增量构建产生错误制品？
@@ -150,3 +189,5 @@ Make 目标明明有依赖却未重建，可能遗漏了什么？Shell 脚本怎
 
 > [!note]- 参考答案
 > 检查依赖图是否包含头文件、生成文件等真实输入；脚本明确处理退出码、管道失败、引用与清理，不能只看最后一条命令成功。
+
+> 相关：[[01-Shell Commands and Pipelines (Shell 命令与管道)]]

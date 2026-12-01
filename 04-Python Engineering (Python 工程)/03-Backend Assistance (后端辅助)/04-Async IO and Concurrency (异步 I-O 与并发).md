@@ -76,6 +76,50 @@ CPython 从 3.13 起另有可选的 free-threaded 构建，可让线程并行执
 
 **参考资料：** [Coroutines and Tasks](https://docs.python.org/3/library/asyncio-task.html) · [Synchronization Primitives](https://docs.python.org/3/library/asyncio-sync.html) · [concurrent.futures](https://docs.python.org/3/library/concurrent.futures.html)
 
+
+# 用假客户端观察并发与失败
+
+把下面代码接在 `run_batch` 定义后运行。假客户端用睡眠模拟可取消的 I/O，不访问网络；25 个任务都被创建，但同时进入 `get` 的最多 20 个。第二次故意让一个请求失败，检查其余任务的 `finally` 已执行。
+
+```python
+class FakeClient:
+    def __init__(self, fail=False):
+        self.active = 0
+        self.peak = 0
+        self.fail = fail
+
+    async def get(self, url):
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            if self.fail and url == 'bad':
+                await asyncio.sleep(0)
+                raise ValueError('bad response')
+            await asyncio.sleep(0.01)
+            return url
+        finally:
+            self.active -= 1
+
+async def demo():
+    client = FakeClient()
+    assert await run_batch(client, [str(i) for i in range(25)]) == [str(i) for i in range(25)]
+    assert client.peak <= 20 and client.active == 0
+    broken = FakeClient(fail=True)
+    try:
+        await run_batch(broken, ['bad', 'slow'])
+    except ExceptionGroup as group:
+        assert any(isinstance(e, ValueError) for e in group.exceptions)
+    else:
+        raise AssertionError('batch must fail')
+    assert broken.active == 0
+    print('async contract OK')
+
+asyncio.run(demo())
+```
+
+此处 3 秒超时从**取得信号量之后**开始，排队时间不包含在内；若有整体 deadline，应在批次外另设预算。假客户端的清理并不能证明真实 HTTP 客户端的连接已关闭；接入时还要验证客户端自身的异步关闭和取消语义。`to_thread` 的等待者取消不等于底层线程被强制停止。
+
+
 # 考察题目
 
 ## 1. 动手题
@@ -91,3 +135,10 @@ CPython 从 3.13 起另有可选的 free-threaded 构建，可让线程并行执
 
 > [!note]- 参考答案
 > 每个任务仍占连接、内存和下游容量；用信号量或队列限制并发，传播取消与超时，确保异常和退出时任务可回收。
+
+## 3. 边界自测
+
+100 个任务受 20 个信号量许可约束，是否只创建了 20 个 task？超时是否覆盖排队？
+
+> [!note]- 参考答案
+> 不是，100 个都已创建，最多 20 个同时进入受控段；本例超时在取得许可后开始，不覆盖排队。需要整体预算时在外层设置超时。

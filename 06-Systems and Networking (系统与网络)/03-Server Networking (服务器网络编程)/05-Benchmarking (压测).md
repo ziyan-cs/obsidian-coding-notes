@@ -109,3 +109,16 @@ ab -n 1000 -c 10 http://127.0.0.1:8080/
 
 > [!note]- 参考答案
 > 还需负载模型、并发、持续时间、错误率、延迟分位、客户端与服务端资源，以及环境配置；QPS 可能被客户端或单一路径限制。
+
+## 可实测：吞吐与失败率
+
+以下是完整 Python 3 小实验，保存为 `demo.py` 后运行 `python3 demo.py`。预期：成功吞吐 45.0 错误率 0.1。这是计算示例而非压测数据；不能据此判断 P99 或服务容量。
+
+```python
+elapsed = 2.0
+success, failed = 90, 10
+qps = success / elapsed
+error_rate = failed / (success + failed)
+assert qps == 45 and error_rate == 0.1
+print("成功吞吐", qps, "错误率", error_rate)
+```

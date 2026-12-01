@@ -46,7 +46,7 @@ groupmod -g 1001 dev              # 修改组 GID
 ## 用户切换
 
 ```bash
-su alice                  # 切换用户（不切换环境变量）
+su alice                  # 切换用户；部分环境变量会改变，依实现与配置而异
 su - alice                # 切换用户及环境
 sudo -i                   # 切换到 root
 
@@ -124,13 +124,13 @@ top                       # 动态查看（快捷键）
 htop                      # 更友好的 top（需安装）
 ```
 
-ps 输出列含义: `USER PID PPID %CPU %MEM VSZ RSS STAT TTY COMMAND`
+`ps aux` 与 `ps -ef` 的默认列不同；需要时用 `ps -o pid,ppid,user,stat,comm` 显式选择。
 
 ## 进程信号
 
 ```bash
 kill -l                   # 列出所有信号
-kill -15 <PID>            # 发送 SIGTERM（优雅终止，默认）
+kill -15 <PID>            # 请求 SIGTERM（默认；进程可处理、忽略或延迟退出）
 kill -9 <PID>             # 发送 SIGKILL（强制终止，不可捕获）
 killall nginx             # 按名称终止
 pkill <name>              # 模糊匹配终止
@@ -325,6 +325,30 @@ journalctl -u example.service --since '30 min ago' --no-pager
 - [systemd Documentation](https://systemd.io/)
 - [Linux man-pages project](https://www.kernel.org/doc/man-pages/)
 - [Filesystem Hierarchy Standard](https://refspecs.linuxfoundation.org/FHS_3.0/fhs/index.html)
+
+# 可实测：文件描述符上限与写入失败
+
+在独立 Bash 子进程中降低软限制，不改父 shell 或系统设置；用 Python 依次打开 `/dev/null`，捕获错误。环境需有 Python 3 且允许将软限制设为 32。
+
+```bash
+bash -c 'ulimit -n 32; python3 -c '"'"'import errno
+files=[]
+try:
+    while True: files.append(open("/dev/null"))
+except OSError as e:
+    print("EMFILE:", e.errno == errno.EMFILE)
+finally:
+    for f in files: f.close()'"'"''
+```
+
+预期 `EMFILE: True`。这说明单进程打开文件数达到限制，并不证明磁盘满；具体可打开数量依已有描述符而异。反例：只看 `df -h` 无法识别这个失败。`ENOSPC` 则应结合容量、inode、配额和实际文件系统调查；`EDQUOT` 可能表示配额限制。
+
+## 自测：观察与处置
+
+服务写入失败而 `df -h` 显示有空间，下一步如何验证？
+
+> [!note]- 答案
+> 先收集应用 errno、目标路径与时间；检查 `df -i`、配额、挂载状态、有效身份和进程 fd 限额。根据证据验证，不直接清理磁盘或重启。
 
 # 考察题目
 

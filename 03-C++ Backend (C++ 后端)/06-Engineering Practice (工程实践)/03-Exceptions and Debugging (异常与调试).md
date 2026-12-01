@@ -191,7 +191,7 @@ delete[] p;
 
 ```cpp
 int* p = new int(42);
-delete[] p;
+delete p;
 *p = 1; // heap-use-after-free
 ```
 
@@ -267,6 +267,12 @@ valgrind --tool=callgrind ./main
 > [!info]- 关联笔记
 > 通用故障定位与动态分析见 [Debugging and Failure Localization (调试与故障定位)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/02-Debugging and Failure Localization (调试与故障定位).md>) 和 [Memory Safety and Dynamic Analysis (内存安全与动态分析)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/03-Memory Safety and Dynamic Analysis (内存安全与动态分析).md>)；本篇保留 C++ 异常安全、GDB 与编译器工具的落地细节。
 
+# 构造失败：按时间线判断析构
+
+假设类的成员按声明顺序为 `first`、`second`，两者均为 RAII 对象；构造 `second` 途中抛出。`first` 已完成构造，展开时被析构；`second` 自身未完成构造，其析构函数不执行，但其已完成构造的基类和成员仍会清理；外层对象的析构函数也不执行。若构造函数体开始时抛出，则所有已构造成员按构造的逆序销毁。成员初始化实际按**声明顺序**而非初始化列表书写顺序执行。
+
+例如原始文件句柄先获取、再包装之前就发生异常，句柄可能泄漏：应让资源一获得就进入负责释放的 RAII 对象。强保证也有边界：临时副本内失败不改变原对象，但若操作已向网络发送消息，或提交步骤可能抛出，仅凭副本并不能撤销外部副作用。调试时先固定输入与构建参数，用故障注入命中每个获取点，再以计数或 sanitizer 验证清理；未命中的路径不能据此宣布安全。
+
 # 考察题目
 
 ## 1. 动手题
@@ -282,3 +288,43 @@ valgrind --tool=callgrind ./main
 
 > [!note]- 参考答案
 > 已完全构造的基类和成员会逆序析构，当前对象本身的析构函数不会执行；资源应交给已构造的 RAII 成员，用 sanitizer 或失败注入验证。
+
+## 3. 预测题
+
+```cpp
+class Numbers {
+    std::vector<int> v_;
+public:
+    void append(int x) {
+        auto next = v_;       // ①
+        next.push_back(x);    // ② 可能抛 bad_alloc
+        v_.swap(next);        // ③
+    }
+};
+void f() noexcept { throw std::runtime_error("x"); }   // ④
+```
+
+1. ② 抛异常后，`v_` 的内容是什么？这属于哪种异常安全保证？
+2. ④ 会怎样？编译器还是运行时介入？
+
+> [!note]- 判分锚
+> ② 抛出后 `v_` 不变，这是强保证——先在副本上做可能失败的工作，最后用不抛的 `swap` 提交；④ 调用 `std::terminate`，运行时而非编译期。把 ② 说成“可能只追加了一半”记 L2。
+
+## 4. 迁移题
+
+线上服务偶发崩溃，`dmesg` 只留一句 `segfault`。
+
+1. 用 ASan 复现时，`heap-use-after-free` 与 `double-free` 的修法差别在哪一步？
+2. 没有源码环境时，先拿 core dump 还是先加日志？各拿到什么信息？
+
+> [!note]- 判分锚
+> use-after-free 修“谁还在用”，double-free 修“所有权重复”；core dump 拿到崩溃栈与寄存器（定位层），日志拿到时间线（定位路径）。只答“用 gdb 看”不给两者差异，记 L2。
+
+> 相关：[[01-Problem Solving and Debugging (问题求解与调试)]] · [[02-Debugging and Failure Localization (调试与故障定位)]]
+
+## 5. 失败注入题
+
+成员 `a`、`b` 按此顺序声明，`b` 构造中抛异常。`a`、`b` 和外层对象哪些析构函数执行？若 `b` 内已有构造完成的 RAII 成员呢？
+
+> [!note]- 参考答案
+> `a` 析构；`b` 和外层对象自身析构函数不执行。`b` 中已完成的基类和成员在展开时逆序析构；未完成构造的部分不调用自身析构函数。

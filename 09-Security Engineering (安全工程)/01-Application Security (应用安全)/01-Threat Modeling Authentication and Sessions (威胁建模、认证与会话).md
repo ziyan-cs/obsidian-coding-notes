@@ -80,6 +80,17 @@ JWT 使用时必须在服务端固定允许的算法并将 key 与算法绑定�
 
 官方参考：[OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) · [OWASP Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
 
+## 入门推演：会话不是授权证明
+
+假设 Alice 登录资料平台：① 输入凭据，服务端验证后生成不可预测的会话标识；② 浏览器随请求带回 cookie；③ 服务端查会话并检查过期、撤销和账户状态，得到 Alice；④ 对目标订单单独授权。Bob 把订单号换成 Alice 的 ID，登录仍成功，但第④步应拒绝。攻击者拿到 cookie 后也可能冒充 Alice，因此传输需使用 HTTPS，凭据不能写入日志；注销要撤销服务端会话，删除浏览器 cookie 本身不够。
+
+空闲超时和绝对过期分别限制长时间无操作和会话总寿命；多节点部署须保证撤销在所有节点生效，并明确缓存传播延迟。无状态 access token 若无额外状态检查，撤销通常不能立即生效；refresh token 轮换、重用检测及其并发策略应事先设计。
+
+> [!question]- 自测：同一个租户的两个用户是否天然可互读订单？
+> 不一定。租户隔离只是一层；还要依照业务策略检查订单所有权、共享关系或明确授予的权限。
+
+密码参数与迁移应以部署时的 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) 和合规要求为依据；限速还要避免攻击者轻易锁死他人账户，统一错误文案也须关注时间等侧信道。
+
 # 考察题目
 
 ## 1. 动手题

@@ -10,14 +10,14 @@ tags: [topic/documentation, topic/learning]
 
 文件和目录使用 `序号-English (中文)`，笔记加 `.md`。正文不再重复文件名作标题。常规结构保持“模块 → 专题 → 笔记”；模块的 `00-... Standard` 用于掌握标准与综合自测。
 
-学习进度只维护 `study_stage` 与 `review_due`。未学用 `backlog`，首次学懂后改为 `D1` 并手动填写次日复习日期；尚未学懂时可用 `learn`。后续复习用 `D3 / D7 / D14 / D30 / D60`，稳定掌握用 `solid`，Hub 等参考页用 `reference`。`tags` 只作主题分类，不随学习进度修改。
+笔记本地学习记录使用 `study_stage` 与 `review_due`；它们不是 Sprout 队列的权威状态，也不会自动同步。未学用 `backlog`，首次学懂后改为 `D1` 并手动填写次日复习日期；尚未学懂时可用 `learn`。后续复习用 `D3 / D7 / D14 / D30 / D60`，稳定掌握用 `solid`，Hub 等参考页用 `reference`。`tags` 只作主题分类，不随学习进度修改。
 
 ```yaml
 study_stage: backlog
 review_due:
 ```
 
-`review_due` 在 Obsidian 中统一设为**日期**属性：未安排时保留空值；首次学懂后，将 `study_stage` 改为 `D1`，再把 `review_due` 填为次日的真实日期（`YYYY-MM-DD`）。属性类型配置保存在 `.obsidian/types.json`，随笔记库一起使用。阶段更新见[间隔复习系统](<./02-Spaced Review System (间隔复习系统).md>)。
+`review_due` 在 Obsidian 中统一设为**日期**属性：未安排时保留空值；首次学懂后，将 `study_stage` 改为 `D1`，再把 `review_due` 填为次日的真实日期（`YYYY-MM-DD`）。属性类型配置保存在 `.obsidian/types.json`，随笔记库一起使用。本地记录与 Sprout 的区别及阶段更新见[间隔复习系统](<./02-Spaced Review System (间隔复习系统).md>)。
 
 标签采用两类：`language/cpp`、`language/python`、`language/go` 标明主要语言；`topic/*` 标明可跨模块检索的主题，例如 `topic/concurrency` 串联操作系统、C++、Go、数据库与项目实践。每篇只选直接相关的少数标签；目录已经表达所属模块，`study_stage` 已经表达进度，不用标签重复。新增标签前先检查[主题知识图谱](<./08-Topic Network (主题知识图谱).md>)中的现有主题是否适用，避免为单篇笔记造标签。前置、实现和验证关系由具体笔记链接表达，不从标签共现推断。
 

@@ -114,6 +114,33 @@ static_assert(!has_value_type<int>::value);
 
 参考：[C++ 标准草案：requires 表达式](https://eel.is/c++draft/expr.prim.req)、[约束偏序](https://eel.is/c++draft/temp.constr.order)。
 
+# 实战：能力约束与运行时前提
+
+C++20 示例约束 `size()` 的结果可转换成 `std::size_t`，用编译期断言测试正反例；空容器仍然合法，返回零。
+
+```cpp
+#include <concepts>
+#include <cstddef>
+#include <vector>
+template<class T>
+concept Sized = requires(const T& x) {
+    { x.size() } -> std::convertible_to<std::size_t>;
+};
+template<Sized T> std::size_t count(const T& x) { return x.size(); }
+static_assert(Sized<std::vector<int>>);
+static_assert(!Sized<int>);
+int main() { return count(std::vector<int>{}) == 0 ? 0 : 1; }
+```
+
+这只检查表达式及转换关系，不证明 `size()` 的语义正确或无副作用。若算法随后读首元素，还必须运行时检查大小；负例调用 `count(1)` 应单独编译并预期失败。
+
+## 自测：先推导再运行
+
+Sized<int> 与空 vector 的 count 各是什么？约束是否证明非空？
+
+> [!note]- 核对答案
+> Sized<int> 为 false，空 vector 的 count 为 0；约束只检查接口，不证明容器非空。
+
 # 考察题目
 
 ## 1. 动手题

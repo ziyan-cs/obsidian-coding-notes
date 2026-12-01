@@ -62,7 +62,7 @@ P2 重试 Prepare(4) -> ...
 使用 Leader 选举避免竞争 -> 这就是 Multi-Paxos 的思想
 ```
 
-# Multi-Paxos（多提议者扩展）
+# Multi-Paxos（多实例优化）
 
 Basic Paxos 的优化——选出一个稳定的 Leader，简化后续流程：
 
@@ -72,7 +72,7 @@ Basic Paxos 的优化——选出一个稳定的 Leader，简化后续流程：
 
 优化后（Multi-Paxos）：
   1. 先选出一个 Leader（一轮 Prepare，获得 Promise）
-  2. 后续所有提案（不同 index）的 Prepare 阶段可省略
+  2. 在协议授予的稳定 leader 任期内，后续不同 index 可复用第一阶段；恢复未决值仍受约束
   3. 只需一轮 Accept 即可决定
   4. 类似 Raft 的日志复制
 ```
@@ -128,3 +128,34 @@ Raft 与 Multi-Paxos 都利用多数派和稳定 leader 降低正常路径开销
 
 > [!note]- 参考答案
 > 任意多数派相交使后续提议能获知已接受值并遵守选择规则；持续竞争仍可能反复抢占，需要领导者或退避等活性机制。
+
+## 两个提议者的逐步追踪
+
+A、B、C 三个 acceptor，单个 slot，初始无承诺且无接受记录。P1 的编号 1 得到 A、B 的 promise，发送 `(1, X)`，A、B 接受，X 已被选定，即使 P1 的回复全部丢失也不改变事实。P2 以编号 2 prepare B、C：B 返回已接受 `(1, X)`，C 无记录；P2 必须选最高已接受编号对应的 X，不能改提 Y。若只查询 C 或忽略 B 返回值，发送 Y 并得到 B、C 接受，就会出现 X、Y 都被选定的反例。
+
+多数派交集提供可见的证据，**选择最高编号已接受值**和持久 promise 才共同维持安全；若之前仅 A 接受而没有多数接受，X 尚未选定，但 P2 收到 A 的记录时仍需遵守选择规则。编号必须全局唯一且可比较（例如递增轮次加节点 ID），崩溃恢复后承诺和已接受记录不可丢失。接受与学习不同：值已由多数接受后 learner 可能因丢消息尚不知道。
+
+Multi-Paxos 不是“多提议者扩展”的精确定义：它是用稳定 leader 在多个独立 slot 上复用经过协议约束的第一阶段；leader 更替后必须恢复未决 slot 的已接受值，不能无条件跳过 prepare。活锁由竞争不断抢占引起；稳定 leader 和最终可通信是常见活性条件，不是网络分区时的必然保证。
+
+## 可运行模型：忽略已接受值会破坏安全
+
+下面仅枚举一次确定的交错，Python 3 直接运行；它不是 Paxos 实现，也不是共识正确性证明，没有网络、持久化、恢复或并发调度。
+
+```python
+# 单 slot：P1 已获多数 promise，并让 A、B 接受 X
+accepted = {"A": (1, "X"), "B": (1, "X"), "C": None}
+chosen_x = sum(v == (1, "X") for v in accepted.values()) >= 2
+# P2 prepare B、C：必须采用应答中编号最高的值
+promises = [accepted[n] for n in ("B", "C") if accepted[n] is not None]
+selected = max(promises, key=lambda item: item[0])[1]
+assert chosen_x and selected == "X"
+print("safe proposal:", selected)
+# 反例：违反规则，P2 让 B、C 接受 Y；X 之前已被选定
+bad = dict(accepted)
+bad["B"] = bad["C"] = (2, "Y")
+chosen_y = sum(v == (2, "Y") for v in bad.values()) >= 2
+assert chosen_x and chosen_y
+print("unsafe: both X and Y chosen")
+```
+
+预期输出：`safe proposal: X`，以及 `unsafe: both X and Y chosen`。反例保留历史中的 X 已选事实，而不是只检查最后快照；它展示规则必要性，不证明该规则单独充分。

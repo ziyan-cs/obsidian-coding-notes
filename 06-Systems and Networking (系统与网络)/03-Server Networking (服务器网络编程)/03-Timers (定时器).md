@@ -54,12 +54,14 @@ typedef struct min_heap_timer {
     timer_node **nodes;      // 指针数组，连续存储
     int capacity;
     int size;
-    // 辅助：id → index 映射，支持 O(1) 删除
+    // 辅助：id → index 映射，支持 O(1) 定位；删除及重新调整为 O(log n)
     int *id_to_idx;
 } min_heap_timer;
 ```
 
 ## 核心操作实现
+
+以下为局部伪代码：未实现扩容、空堆检查、索引失效、交换时更新映射和失败处理，不可直接用于生产。
 
 ```c
 void min_heap_add(min_heap_timer *heap, timer_node *node) {
@@ -104,31 +106,24 @@ void min_heap_pop(min_heap_timer *heap) {
 
 在事件循环的每次迭代中检查超时：
 
-```c
-uint64_t now = get_current_ms();
-
-while (heap->size > 0 && heap->nodes[0]->expire <= now) {
-    timer_node *node = heap->nodes[0];
-    node->cb(node->user_data);         // 执行回调
-
-    if (node->period > 0) {
-        // 周期定时器：重新计算到期时间，重新插入
-        node->expire = now + node->period;
-        min_heap_add(heap, node);
-    } else {
-        // 一次性定时器：移除并释放
-        min_heap_pop(heap);
-        free(node);
-    }
-}
+```text
+now = monotonic_now()
+while heap 非空且堆顶到期:
+    node = pop_min()     // 先移除，更新索引，再调用用户代码
+    if node 已取消: 释放并继续
+    调用 node 回调；回调可能取消或重新调度
+    if 仍有效且周期任务: 按约定的固定速率或固定延迟计算下一次并插入
+    else: 释放 node
 ```
+
+必须先弹出再执行回调，避免周期节点重复驻留和回调修改堆造成失效；索引、生命周期、重入与取消契约由实现明确。
 
 **性能边界：**
 ```
-定时器数量  |  每次 tick 最坏情况
-   100     |  O(log 100) ≈ 7 次比较
-   10000   |  O(log 10000) ≈ 14 次比较
-   1000000 |  O(log 1000000) ≈ 20 次比较
+定时器数量  |  单次堆操作的数量级示意
+   100     |  树高约 7 层
+   10000   |  树高约 14 层
+   1000000 |  树高约 20 层
 ```
 
 ## 延迟删除技巧
@@ -205,31 +200,13 @@ typedef struct time_wheel {
 
 ## 单轮时间轮操作
 
-```c
-// 添加定时器（假设延迟不超过一圈）
-void wheel_add(time_wheel *wheel, timer_node *node, uint64_t delay_ms) {
-    int ticks = delay_ms / wheel->tick_ms;
-    int slot = (wheel->cursor + ticks) % WHEEL_SIZE;
-
-    // 头插到对应槽
-    node->next = wheel->slots[slot];
-    wheel->slots[slot] = node;
-}
-
-// Tick 一次
-void wheel_tick(time_wheel *wheel) {
-    wheel->cursor = (wheel->cursor + 1) % WHEEL_SIZE;
-    timer_node *node = wheel->slots[wheel->cursor];
-
-    while (node) {
-        timer_node *cur = node;
-        node = node->next;
-        cur->cb(cur->user_data);
-        free(cur);
-    }
-    wheel->slots[wheel->cursor] = NULL;  // 清空槽
-}
+```text
+单轮仅处理 1..N tick：ticks = max(1, ceil(delay / tick))
+slot = (cursor + ticks) % N；把节点加入 slot
+tick 时先移动 cursor，再摘下该槽节点；逐项检查绝对 deadline 后执行
 ```
+
+插入发生在 tick 间隙时，还需根据当前单调时钟和下次 tick 边界计算槽位，不能只用 delay 整除；否则可能提前触发。回调中新加入当前槽的节点不可被本轮误删。
 
 **单轮局限：** 最大延迟 = WHEEL_SIZE × tick_ms。如 tick_ms=10ms, WHEEL_SIZE=256，最大延迟 2.56s。
 
@@ -250,24 +227,9 @@ void wheel_tick(time_wheel *wheel) {
 ```
 
 **添加定时器（延迟大时降级到高层）：**
-```c
-void wheel_add_multi(time_wheel_multi *wheels, timer_node *node, uint64_t delay_ms) {
-    uint64_t ticks = delay_ms / BASE_TICK_MS;
-    uint64_t rotation = 0;
-    int slot;
-
-    for (int level = 0; level < MAX_LEVEL; level++) {
-        slot = (cursor[level] + ticks) % WHEEL_SIZE;
-        if (slot != cursor[level] || ticks < WHEEL_SIZE) {
-            // 在当前层即可容纳
-            node->rotation = rotation;
-            // 插入 whells[level].slots[slot]
-            return;
-        }
-        ticks /= WHEEL_SIZE;
-        rotation |= (1 << level);  // 标记轮转
-    }
-}
+```text
+按绝对 deadline 与当前时钟差选择能容纳该范围的层和槽；每层的槽宽为下一层的 N 倍。
+具体索引要同时处理游标、边界、溢出和向上取整；这里不提供可直接复用的算法。
 ```
 
 **Tick 时降级：**
@@ -276,7 +238,7 @@ void wheel_tick_multi(time_wheel_multi *wheels) {
     int level = 0;
     cursor[0] = (cursor[0] + 1) % WHEEL_SIZE;
 
-    // 如果第 0 层转完一圈 → 降级第 1 层的一个槽
+    // 示意仅展示前两层；完整实现必须在各层绕回时递归级联 → 第 1 层
     if (cursor[0] == 0) {
         cursor[1] = (cursor[1] + 1) % WHEEL_SIZE;
         // 将第 1 层当前槽的定时器重新插入到第 0 层
@@ -324,3 +286,101 @@ Netty 的 HashedWheelTimer 是可参考的实现之一；具体槽数、tick 与
 
 > [!note]- 参考答案
 > 到期任务可能已从堆或时间轮取出并进入执行队列；定义取消与执行的同步契约，使用版本号或状态检查，并测试到期边界。
+
+## 可实测：定时器取消与重建
+
+以下是完整 Python 3 小实验，保存为 `demo.py` 后运行 `python3 demo.py`。预期：[(2, 'b'), (3, 'a')]。模拟离散到期顺序，不测时钟精度或并发取消。
+
+```python
+import heapq
+heap, generation, fired = [], {}, []
+def schedule(name, when):
+    generation[name] = generation.get(name, 0) + 1
+    heapq.heappush(heap, (when, name, generation[name]))
+def cancel(name): generation[name] += 1
+schedule("a", 1); cancel("a"); schedule("a", 3)
+schedule("b", 2)
+while heap:
+    when, name, gen = heapq.heappop(heap)
+    if generation[name] == gen: fired.append((when, name))
+assert fired == [(2, "b"), (3, "a")]
+print(fired)
+```
+
+## 完整实验：单线程堆定时器与单轮时间轮
+
+下面用离散整数 tick 模拟单调时钟，展示弹出后回调、周期重插、单轮槽位和回调内新增。**不是生产计时器**：只支持单线程；无取消、持久化、并发或异常恢复；回调不得抛异常，tick 和 deadline 在实验中不会溢出。生产实现需要明确所有权、取消/重入契约、唤醒和溢出处理。时间轮的 `cursor` 表示最后处理的 tick；只接受未来 1..N tick，逐 tick 推进；真实时钟须把绝对 deadline 向上对齐到 tick 边界。多级轮的跨层级联仍仅为上面的示意，不可直接复用。
+
+保存为 `timers.cpp`，运行 `g++ -std=c++17 -Wall -Wextra -pedantic -O2 timers.cpp -o timers && ./timers`；断言检验顺序，输出 `timers OK`。
+
+```cpp
+#include <array>
+#include <cassert>
+#include <functional>
+#include <iostream>
+#include <queue>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+struct Timer {
+    int deadline, id, period;
+    std::function<void()> callback;
+};
+struct Later {
+    bool operator()(const Timer& a, const Timer& b) const {
+        return a.deadline != b.deadline ? a.deadline > b.deadline : a.id > b.id;
+    }
+};
+class HeapTimers {
+    std::priority_queue<Timer, std::vector<Timer>, Later> heap;
+public:
+    void add(Timer t) { heap.push(std::move(t)); }
+    void run_due(int now) {
+        while (!heap.empty() && heap.top().deadline <= now) {
+            Timer t = heap.top();
+            heap.pop(); // 回调可能添加定时器；绝不保留堆顶引用
+            t.callback();
+            if (t.period > 0) {
+                t.deadline = now + t.period; // 固定延迟：以本次处理时刻为基准
+                heap.push(std::move(t));
+            }
+        }
+    }
+};
+class Wheel {
+    static constexpr int N = 4;
+    int cursor = 0;
+    std::array<std::vector<std::function<void()>>, N> slots;
+public:
+    void add(int deadline, std::function<void()> cb) {
+        if (deadline <= cursor || deadline - cursor > N)
+            throw std::out_of_range("deadline outside single wheel");
+        slots[deadline % N].push_back(std::move(cb));
+    }
+    void tick() {
+        ++cursor;
+        auto ready = std::move(slots[cursor % N]);
+        slots[cursor % N].clear(); // 先摘槽；回调新增的节点不被本轮清除
+        for (auto& cb : ready) cb();
+    }
+};
+int main() {
+    std::vector<int> fired;
+    HeapTimers h;
+    h.add({1, 1, 2, [&] { fired.push_back(1); }});
+    h.add({2, 2, 0, [&] { fired.push_back(2); }});
+    h.run_due(1); h.run_due(2); h.run_due(3);
+    assert((fired == std::vector<int>{1, 2, 1}));
+    fired.clear();
+    Wheel w;
+    w.add(1, [&] { fired.push_back(1); w.add(5, [&] { fired.push_back(5); }); });
+    w.add(4, [&] { fired.push_back(4); });
+    bool rejected = false;
+    try { w.add(5, [] {}); } catch (const std::out_of_range&) { rejected = true; }
+    assert(rejected);
+    for (int i = 0; i < 5; ++i) w.tick();
+    assert((fired == std::vector<int>{1, 4, 5}));
+    std::cout << "timers OK\n";
+}
+```

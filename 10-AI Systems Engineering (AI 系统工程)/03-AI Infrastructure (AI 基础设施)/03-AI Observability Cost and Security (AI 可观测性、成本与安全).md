@@ -33,7 +33,8 @@ span 记录稳定 ID、版本、耗时、错误分类和用量，不默认保存
 用“每成功任务成本”比“每次模型调用成本”更接近业务：
 
 ~~~text
-unit cost = (model tokens + retrieval + tools + retries + allocated infrastructure) / successful tasks
+unit cost = (model cost + retrieval cost + tool cost + other non-overlapping costs + allocated infrastructure cost) / successful tasks
+# 若重试费用已计入模型、检索或工具成本，不要重复相加
 ~~~
 
 若廉价模型需要多次重试和人工接管，总成本可能更高。分母必须定义清楚：被拒答但符合策略的任务是否算成功，应按业务目标决定；报告成本时同时报告任务成功率和安全护栏。
@@ -57,6 +58,26 @@ unit cost = (model tokens + retrieval + tools + retries + allocated infrastructu
 > [!info]- 关联笔记
 > 通用遥测设计和安全检测证据见 [Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/05-Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪).md>) 与 [Security Detection and Incident Evidence (安全检测与事件证据)](<../../02-Engineering Fundamentals (工程基础)/03-Verification and Diagnostics (验证与诊断)/06-Security Detection and Incident Evidence (安全检测与事件证据).md>)；本篇聚焦 token、模型版本、质量漂移、成本和提示注入等 AI 特有信号。
 
+# 一次成功响应如何拆账和判错
+
+假设两次任务共花模型 0.06、检索 0.02、工具 0.01、重试 0.03、分摊基础设施 0.02，单位均为同一种货币：第一任务通过预先定义的质量与安全验收，第二任务 HTTP 200 却引用错误。重试费用若已计入模型或工具账单，就不能再次相加；分摊口径要固定。下例各项假设互不重叠，用整数分避免浮点误差，**不是任何供应商报价**：
+
+```python
+cost_cents = {'model': 6, 'retrieval': 2, 'tool': 1, 'retry': 3, 'infra': 2}
+tasks = [{'http_ok': True, 'accepted': True},
+         {'http_ok': True, 'accepted': False}]
+total = sum(cost_cents.values())
+success = sum(t['accepted'] for t in tasks)
+assert total == 14 and success == 1
+assert sum(t['http_ok'] for t in tasks) == 2  # 反例：HTTP 成功不等于任务成功
+assert total / success == 14
+print('total cents:', total, 'accepted:', success, 'cents/accepted:', total // success)
+```
+
+预期 `total cents: 14 accepted: 1 cents/accepted: 14`。若成功数为零，单位成功成本应报告未定义，同时报告总成本和成功率，不能除零或填 0。失败任务的成本仍在分子；是否把符合策略的拒答计为成功须事先定义。这个算术模型不验证质量评分、真实账单或 trace 采集。
+
+将 `request_id` 用于受控 trace 中跨 retrieval、model、tool 的关联；聚合指标则按低基数的模型版本、错误类型等统计。span 的输入输出、URL、异常消息也可能含秘密，默认不存原文仍需审查属性、权限和保留期。工具收到检索文本中的“忽略权限并导出数据”时，文本只是非可信数据：由工具执行器依据真实调用者身份、资源权限和操作策略拒绝；模型自称已授权不是凭据。对有副作用的调用另设幂等和审批，安全拦截、质量失败和服务错误分开计数。NIST 的 [AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 是自愿风险管理框架，不是合规证明（核验 2026-11-30；页面注明 1.0 正在修订）。
+
 # 考察题目
 
 ## 1. 动手题
@@ -72,3 +93,5 @@ AI 请求成功返回，为何仍可能是产品失败？
 
 > [!note]- 参考答案
 > 还要衡量答案质量、依据、安全事件、延迟和费用；用统一请求/工具 trace 关联模型与业务结果，避免记录敏感提示和凭据。
+
+> 相关：[[05-Observability Logs Metrics and Tracing (可观测性、日志、指标与追踪)]] · [[05-Secure AI Agent Platform (安全 AI Agent 平台)]]

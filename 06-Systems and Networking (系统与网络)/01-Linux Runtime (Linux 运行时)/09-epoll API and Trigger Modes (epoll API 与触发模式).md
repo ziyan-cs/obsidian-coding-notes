@@ -155,3 +155,53 @@ ET 模式只读一次就返回事件循环，为什么可能漏掉后续数据�
 
 > [!note]- 参考答案
 > 边缘通知未必再次触发仍处于就绪状态的 fd；配合非阻塞 fd 循环读写到 EAGAIN，并处理部分写与重新关注可写事件。
+
+## 3. 预测题
+
+对端分三次写入 `"GET"`、`" /"`、`" HTTP/1.0\r\n\r\n"`，间隔 50ms。你的 ET 连接每次事件只 `read` 一次、缓冲 4096 字节。
+
+1. 第一次事件里可能读到多少字节？为什么不能给死数字？
+2. 若第一次只读到 `"GET"`，剩余数据还会不会因为“缓冲区还有数据”再次触发事件？
+
+> [!note]- 判分锚
+> 不能保证残留数据自身导致重复通知；后续新数据到达可能产生新通知。若第一次已读尽 GET，那之后到达的数据也可能触发通知；第一问取决于到达时机，只能给可能范围。答成“ET 会一直通知到读完”记 L2。
+
+## 4. 迁移题
+
+把同一条约束搬到写侧：ET 下发送 1MB 响应，内核发送缓冲只有 64KB。
+
+1. `write` 返回部分写之后，连接对象要多维护哪些状态？
+2. 什么时候宜取消 `EPOLLOUT`？不取消会怎样？
+
+> [!note]- 判分锚
+> 要维护：用户态待发缓冲、已发偏移、是否已关注可写；写完应取消 `EPOLLOUT` 以避免无用通知；LT 下持续可写可导致忙循环，ET 下不保证持续重复唤醒，但仍可能产生无用事件。只答“写到 EAGAIN”而不提取消注册，记 L2。
+
+> 相关：[[10-epoll Internals (epoll 内部实现)]] · [[08-IO Models and Multiplexing (IO 模型与多路复用)]]
+
+# 可复现实验：残留数据与重新调度
+
+Linux 上运行下面完整程序：同一 pipe 写入两个字节，每次只读一个，比较第二次等待。错误版 ET 返回零事件但仍有残留；正确版不等待新边缘而主动继续读取。这里只演示一次确定性场景，ET 在其他状态变化时也可能再次报告。
+
+```python
+import os, select
+for edge in (False, True):
+    r, w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    ep = select.epoll()
+    try:
+        ep.register(r, select.EPOLLIN | (select.EPOLLET if edge else 0))
+        os.write(w, b'AB')
+        assert ep.poll(0.1) and os.read(r, 1) == b'A'
+        again = bool(ep.poll(0))
+        assert again == (not edge)
+        assert os.read(r, 1) == b'B'  # 主动排空，而不是等待下一次边缘
+        try:
+            os.read(r, 1)
+            raise AssertionError('预期 EAGAIN')
+        except BlockingIOError:
+            pass
+        print('ET' if edge else 'LT', 'second_event=', again, 'drained=AB')
+    finally:
+        ep.close(); os.close(r); os.close(w)
+```
+
+预测：LT 为 True，ET 为 False；错误结论是“ET 没事件就一定没有数据”。真实 TCP 仍需处理 EOF、短写和公平调度。

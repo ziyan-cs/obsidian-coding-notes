@@ -157,3 +157,46 @@ Go channel 类似“带同步语义的消息通道”，不是 `std::queue`；mu
 
 > [!note]- 参考答案
 > 通常由发送方或明确的唯一所有者在确认不再发送后关闭；不能由多个发送者随意关闭。还需传播取消、限制并发并测试所有退出路径。
+
+
+# 从交接到退出：逐步推演
+
+以输入 `[2, 3]`、两个 worker 为例：producer 发送索引后关闭 jobs；worker 各自取得索引并发送结果；即使完成顺序为 1、0，调用者仍按索引写入 `[4, 9]`。无缓冲的 results 要等调用者接收，形成背压。WaitGroup 只等 worker，closer 才关闭 results；producer 由取消或完成输入退出。输入 slice 在调用期间不得被并发修改，否则仍会竞态。
+
+取消是协作式的：select 的多个 case 同时就绪时可选任一项，取消后仍可能继续处理多个任务（不保证次数上界）；本例最后检查 `ctx.Err()` 并丢弃部分结果，但取消可能在该检查之后发生，此时仍可能成功返回。它不保证取消瞬间零副作用，也不等待 producer 的显式退出信号；需要严格确认所有参与者退出时，另用 WaitGroup 等待 producer，并确保外部操作本身支持取消。
+
+## 可执行验收测试
+
+将上面的 `package lesson` 完整代码保存为 `batch.go`，下面保存为 `batch_test.go`，在同一目录运行 `go mod init example.com/lesson`（已有模块则跳过）和 `go test -race -v`。预取消只测试确定的取消路径，不等同于覆盖处理中的所有交错。
+
+```go
+package lesson
+
+import (
+    "context"
+    "errors"
+    "reflect"
+    "testing"
+)
+
+func TestBatch(t *testing.T) {
+    got, err := squareBatch(context.Background(), []int{2, 3, 4}, 2)
+    if err != nil || !reflect.DeepEqual(got, []int{4, 9, 16}) {
+        t.Fatalf("got %v, %v", got, err)
+    }
+    if _, err = squareBatch(context.Background(), nil, 0); err == nil {
+        t.Fatal("expected invalid worker count")
+    }
+    ctx, cancel := context.WithCancel(context.Background())
+    cancel()
+    if _, err = squareBatch(ctx, []int{1, 2}, 2); !errors.Is(err, context.Canceled) {
+        t.Fatalf("expected cancellation, got %v", err)
+    }
+}
+```
+
+## 自测与答案
+
+1. 缓冲 channel 满后发送会怎样？> 答：阻塞到有空间、接收者接收，或 select 的其他分支就绪；非阻塞 select 可选择 default。
+2. 接收方看到 `ok=false` 能说明所有业务已完成吗？> 答：只能说明 channel 已关闭且缓冲已排空；其他未通过该 channel 协调的工作可能仍在运行。
+3. race detector 无报告就证明正确吗？> 答：不能；它只检测实际运行路径，死锁、逻辑错误和未执行的交错仍可能存在。

@@ -27,7 +27,7 @@ GET /api/orders/10002
 Authorization: Bearer <user-A-token>
 ```
 
-即使用户 A 已登录，服务端仍要确认订单 `10002` 是否属于 A 或 A 被授权的租户。不要先按 ID 查询完整对象后再“希望调用方不会看到”。
+即使用户 A 已登录，服务端仍要确认订单 `10002` 是否属于 A，或 A 是否依据明确策略被授权访问该订单；同租户本身不必然代表授权。不要先按 ID 查询完整对象后再“希望调用方不会看到”。
 
 需要分别检查：
 
@@ -78,6 +78,34 @@ SSRF 防护不能只校验字符串前缀：应限制允许的 scheme/host/port�
 选择一个“修改订单”接口，说明身份从哪里来、对象归属如何检查、允许修改哪些字段、怎样限制资源消耗，以及需要哪些负向测试。
 官方参考：[OWASP API Security Top 10](https://api-security.owasp.org/editions/2023/en/0x11-t10/) · [OWASP REST Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)
 
+## 可运行的授权决策模型
+
+下例仅模拟策略，数据和身份均为可信测试夹具，不包含认证、数据库、网络、管理员授权或并发控制；不能直接用作生产授权。规则是同租户且本人可读，其他一律拒绝。
+
+```python
+def can_read(subject, order):
+    return (subject is not None and order is not None
+            and subject["tenant"] == order["tenant"]
+            and subject["user"] == order["owner"])
+
+alice = {"tenant": "school", "user": "alice"}
+bob = {"tenant": "school", "user": "bob"}
+order = {"tenant": "school", "owner": "alice"}
+assert can_read(alice, order)
+assert not can_read(bob, order)  # 同租户也不代表同一权限
+assert not can_read({"tenant": "other", "user": "alice"}, order)
+assert not can_read(None, order)
+assert not can_read(alice, None)
+print("授权模型正例和反例通过")
+```
+
+真实接口必须从服务端可信认证上下文取得主体、确认资源的真实归属，列表、导出、批量、缓存以及后台任务同样执行策略；管理员跨租户访问仅在明确授予且符合策略时允许并审计。相同对外响应可以降低对象枚举，但还需审查时序、缓存和响应大小等差异。
+
+> [!question]- 场景自测参考答案
+> 服务端认证得主体和租户；按租户及所有者/授权关系筛选订单，并分别检查修改动作；只映射业务允许字段，拒绝 `owner_id`、`role` 等；限制请求大小、频率、并发和查询预算。测试本人、同租户他人、跨租户、无凭据、敏感字段及批量绕过；状态码按接口约定且不能泄露对象是否存在。
+
+SSRF 的允许目标若能预先确定，应采用严格允许列表；若业务必须访问任意公网地址，则需要不同的地址策略与出口隔离，不能假装已有固定 host 白名单。对 DNS 解析、代理、IPv4/IPv6 和重定向均应验证最终连接目标；HTTPS 仍需校验目标主机名和证书。参见 [OWASP SSRF 防护](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)。
+
 # 考察题目
 
 ## 1. 动手题
@@ -93,3 +121,5 @@ SSRF 防护不能只校验字符串前缀：应限制允许的 scheme/host/port�
 
 > [!note]- 参考答案
 > 客户端可绕过，服务端必须按身份、资源和动作逐次授权；对象 ID、批量接口和字段级访问都要测试横向与纵向越权。
+
+> 相关：[[09-epoll API and Trigger Modes (epoll API 与触发模式)]] · [[05-API Gateway (API 网关)]]

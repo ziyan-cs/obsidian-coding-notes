@@ -208,6 +208,28 @@ template int square<int>(int);  // 显式实例化定义
 
 **参考资料：** 下一步：[06-RAII and Custom Allocation (RAII 与自定义分配)](<./06-RAII and Custom Allocation (RAII 与自定义分配).md>)
 
+# 推导先于转换
+
+重复出现的同一个模板参数要分别推导并一致；普通数值转换不会替推导消除冲突。显式指定类型后，常规形参转换才可以参与调用。
+
+```cpp
+#include <iostream>
+template<class T> T add(T a, T b) { return a + b; }
+int main() {
+    std::cout << add(1, 2) << ' ' << add<double>(1, 2.5) << '\n';
+    // add(1, 2.5); // 推导 T 冲突，故意不编译
+}
+```
+
+输出 `3 3.5`。模板定义通常需在隐式实例化点可见；定义只在另一个翻译单元时需要提供所需类型的显式实例化。
+
+## 验证与追问
+
+为什么 `add(1, 2.5)` 失败而 `add<double>(1, 2.5)` 成功？
+
+> [!note]- 参考答案
+> 前者分别推导出 int 与 double，互相冲突；后者指定 double 后，int 实参可转换。
+
 # 考察题目
 
 ## 1. 动手题

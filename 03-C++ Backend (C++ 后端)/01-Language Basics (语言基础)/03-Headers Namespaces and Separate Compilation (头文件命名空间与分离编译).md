@@ -86,6 +86,59 @@ void connect(storage::Client& client);
 
 **参考资料：** 模块验收：[00-C++ Backend Standard (C++ 后端标准与自测)](<../00-C++ Backend Standard (C++ 后端标准与自测).md>) · 前置：[01-Core Syntax and Functions (核心语法与函数)](<./01-Core Syntax and Functions (核心语法与函数).md>) · 延伸：[01-CMake Project and Targets (CMake 项目与目标)](<../../02-Engineering Fundamentals (工程基础)/02-Build and Dependencies (构建与依赖)/01-CMake Project and Targets (CMake 项目与目标).md>)
 
+# 完整实验：两个翻译单元共享一个状态
+
+把下面三个代码块分别保存为标注的文件。`extern` 声明让使用者知道对象类型，但本身不在每个包含者中定义对象；`counter.cpp` 提供唯一的定义。include guard 防止同一个翻译单元重复处理头文件，不会跨翻译单元合并普通定义。
+
+`counter.hpp`：
+
+```cpp
+#ifndef APP_COUNTER_HPP
+#define APP_COUNTER_HPP
+namespace app {
+extern int count;
+void increment();
+}
+#endif
+```
+`counter.cpp`：
+
+```cpp
+#include "counter.hpp"
+int app::count = 0;
+void app::increment() { ++count; }
+```
+`main.cpp`：
+
+```cpp
+#include "counter.hpp"
+#include "counter.hpp"  // 验证重复包含
+#include <iostream>
+int main() {
+    app::increment();
+    std::cout << app::count << '\n';
+}
+```
+分别执行：
+
+```sh
+g++ -std=c++17 -Wall -Wextra -pedantic -c main.cpp
+g++ -std=c++17 -Wall -Wextra -pedantic -c counter.cpp
+g++ main.o counter.o -o counter
+./counter
+```
+
+预期输出 `1`。如果只链接 `main.o`，编译仍可成功，但链接器找不到 `app::increment` 和 `app::count` 的定义；具体诊断取决于工具链。把 `int count = 0;` 放进头文件、由两个源文件包含则造成重复定义；可以用上述声明加单一定义修复，或者在 C++17 按规则使用 `inline` 变量。这里共享变量仅供演示；多线程并发读写需额外同步，`extern` 不提供线程安全。
+
+前置声明只告诉编译器类型存在：可以声明指针或引用，但按值成员需要知道大小和布局，故类定义处需要完整类型。模板定义通常必须在实例化点可见；显式实例化是另一种可用方案，不能简单地把所有模板定义藏进 `.cpp`。
+
+## 构建排障练习
+
+删除链接命令中的 `counter.o`，判断是编译还是链接失败；再说明头文件保护宏能否修复多个 `.cpp` 各自定义同一个外部变量。
+
+> [!note]- 参考答案
+> 源文件各自可编译，最终链接因缺少定义失败。保护宏只在每个翻译单元内防止重复包含，不能阻止不同翻译单元各自生成定义；应恢复唯一源文件定义或使用符合 ODR 的 C++17 `inline` 变量。
+
 # 考察题目
 
 ## 1. 动手题

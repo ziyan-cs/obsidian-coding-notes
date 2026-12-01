@@ -35,7 +35,7 @@ tags: [topic/security, topic/systems]
 ## 查找与替换
 
 ```vim
-:/keyword       " 向下搜索（n 下一个，N 上一个）
+/keyword        " 向下搜索（n 下一个，N 上一个）
 ?keyword        " 向上搜索
 
 :%s/old/new/g   " 全局替换
@@ -112,7 +112,7 @@ echo $APP_HOME                      # 验证
 ├── home/    → 用户家目录
 ├── root/    → root 用户家目录
 ├── var/     → 可变数据（日志 /var/log、缓存 /var/cache）
-├── tmp/     → 临时文件（重启清空）
+├── tmp/     → 临时文件（清理策略因系统而异，不保证重启清空）
 ├── proc/    → 内核与进程信息（虚拟文件系统）
 ├── dev/     → 设备文件
 ├── lib/     → 共享库 / 内核模块
@@ -180,7 +180,7 @@ echo "umask 002" >> ~/.bashrc
 ```bash
 chmod u+s file        # SetUID：以文件所有者身份执行（如 /usr/bin/passwd）
 chmod g+s dir/        # SetGID：目录下新文件继承目录的组
-chmod +t dir/         # Sticky bit：仅文件所有者能删自己的文件（如 /tmp）
+chmod +t dir/         # sticky：限制删除/重命名；文件所有者、目录所有者或特权者可操作
 
 chmod 4755 file       # 4 = SUID
 chmod 2755 dir/       # 2 = SGID
@@ -203,14 +203,38 @@ df -i                # 查看 inode 使用情况（inode 用完无法创建新�
 |------|--------|--------|
 | 指向 | inode | 路径字符串 |
 | 跨文件系统 | ❌ | ✅ |
-| 原文件删除后 | 仍可访问 | 链接失效 |
+| 移除原路径后 | 仍可访问 | 若解析目标路径不再存在则失效 |
 | 目录 | 不支持 | 支持 |
-| 占用空间 | 几乎为零 | 路径长度字节 |
+| 占用空间 | 增加目录项等元数据 | 保存目标路径，实际占用依文件系统而异 |
 
 ```bash
 ln -s <src> <dst>    # 创建软链接
 ln <src> <dst>       # 创建硬链接
 ```
+
+# 可实测：硬链接与路径
+
+以下在 Bash 子进程的临时目录中运行，不修改现有文件；需要 GNU `stat`。结束自动清理该目录。
+
+```bash
+bash -c 'set -eu; d=$(mktemp -d); trap '"'"'rm -rf -- "$d"'"'"' EXIT
+printf x > "$d/original"
+ln "$d/original" "$d/hard"
+ln -s original "$d/soft"
+stat -c "%i %h" "$d/original" "$d/hard"
+rm "$d/original"
+printf "hard="; cat "$d/hard"; printf "\n"
+if test -e "$d/soft"; then echo soft=exists; else echo soft=dangling; fi'
+```
+
+预期两行 inode 相同且链接计数均为 2；删除原目录项后硬链接仍读出 `x`，相对软链接变为悬空。inode 数字因文件系统变化而变化。删除文件由父目录的写和搜索权限、sticky 位、ACL 等共同决定，不由文件自身的写位单独决定。
+
+## 自测：环境与权限
+
+服务启动后找不到交互 shell 中定义的变量，能否通过修改文件权限解决？
+
+> [!note]- 答案
+> 不能直接推断。未 export 的 shell 变量不会继承给子进程；即使已 export，服务管理器也未必继承交互环境。核对 unit 配置、有效 UID、工作目录和路径各级权限，再用错误信息区分缺变量与 EACCES。
 
 # 考察题目
 
@@ -227,3 +251,38 @@ ln <src> <dst>       # 创建硬链接
 
 > [!note]- 参考答案
 > 检查服务用户、工作目录、文件权限、环境变量与配置来源；相对路径和交互式 shell 初始化不应被当成服务的隐含前提。
+
+## 3. 预测题
+
+由目录所有者先执行以下准备，再由另一个无特权用户执行 cat（两用户均无 ACL 或特权绕过）：
+
+```bash
+mkdir -p a/b
+chmod 700 a
+touch a/b/f
+chmod 644 a/b/f
+cat a/b/f          # 能读吗？
+```
+
+再补第二个：
+
+```bash
+umask 027
+touch newfile
+stat -c '%a' newfile
+```
+
+先写预测，再验证。
+
+> [!note]- 判分锚
+> 第一问：读不到——目录 `a` 没有 `x` 就无法穿过路径解析，文件自身 644 不解决问题；答“能读，因为文件是 644”记 L2。第二问：`640`（`0666 & ~027`），要说明是位屏蔽不是减法。
+
+## 4. 迁移题
+
+把“路径上每一级目录都要有 x”这条规则用到服务排障：
+
+1. 进程以 `www-data` 运行，静态文件在 `/srv/app/files`，文件 644、目录 755，但访问 404/403。除了权限，还要看什么？
+2. 软链接指向的路径里若有一级目录缺 `x`，报错会出现在哪一步？
+
+> [!note]- 判分锚
+> 要提到：路径各级目录的 `x`、SELinux/AppArmor 之类的 MAC、以及软链接解析出来的真实路径；第 2 问要说出在**路径解析**阶段就失败，不是“文件不存在”这种笼统说法。只答“改 chmod 777”记 L1。

@@ -53,14 +53,14 @@ SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
 ```
 事务 A: BEGIN; UPDATE account SET balance=0 WHERE id=1;
-事务 B: SELECT balance FROM account WHERE id=1;  -- 读到 100（原始值）
+事务 B: BEGIN; SELECT balance FROM account WHERE id=1;  -- RC 一致性读到 100（原始值）
 事务 A: COMMIT;
 事务 B: SELECT balance FROM account WHERE id=1;  -- 读到 0（两次结果不同）
 ```
 
 **问题：** 不可重复读——同一事务内两次相同的 SELECT 返回不同结果。
 
-**实现：** 每条语句开始时生成一个 Read View（MVCC）。
+**实现：** InnoDB 的 RC 普通一致性读每次建立新的 Read View；锁定读和写入不是此快照读规则。
 
 ## RR（Repeatable Read，可重复读）
 
@@ -68,7 +68,7 @@ SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 ```
 
-**行为：** 事务内多次读取同一行数据结果一致（通过 MVCC 快照）。
+**行为：** 同一事务的普通一致性读通常复用快照；自己的写入及当前读是重要例外。
 
 ```
 事务 A: BEGIN;
@@ -88,17 +88,17 @@ SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 **行为：** InnoDB 会让普通读具有锁定读语义，从而显著减少可并发的读写组合；它不是简单地把所有事务排成一个全局队列。
 
 ```
-事务 A: SELECT * FROM t WHERE id=1;  -- 加共享锁
+事务 A: BEGIN; SELECT * FROM t WHERE id=1;  -- 显式事务、Serializable 下加共享锁
 事务 B: UPDATE t SET val=20 WHERE id=1;  -- 等待事务 A 释放锁！
 ```
 
-**问题：** 并发性能极低。只有数据一致性要求极严格的场景使用。
+**代价：** 锁等待可能增加；是否适用须以冲突和实测为准。autocommit 开启时独立只读 SELECT 可以作为一致性读执行；显式事务中普通 SELECT 通常转换为共享锁读。
 
 ## InnoDB 隔离级别对照
 
 | 隔离级别 | MVCC 快照 | 使用的锁 | 常见场景 |
 |---------|----------|---------|---------|
-| RU | 无 | 无（读不加锁） | 极少使用 |
+| RU | 普通读不使用一致性快照 | 普通读不加行读锁；锁定读和写入仍加锁 | 极少使用 |
 | RC | 一致性读通常为每语句 Read View | 锁范围依语句、索引、约束而定 | 需要较弱读隔离时的候选 |
 | RR | 一致性读通常复用事务内 Read View | 锁定读可能使用 record/next-key/gap lock | InnoDB 默认，需理解范围锁 |
 | Serializable | 读具锁定语义 | 并发能力显著下降 | 极少数需强隔离且可接受代价的操作 |
@@ -108,7 +108,7 @@ SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 **RC vs RR 生产选择：**
 ```
 RC（如 PostgreSQL 默认、Oracle、SQL Server）：
-  - 不会有 Gap Lock 竞争，死锁概率低
+  - 普通搜索通常减少 Gap Lock，但外键和重复键检查仍可能使用；死锁概率需实测
   - 但不可重复读在业务层面可以接受（通常以最终结果为准）
   - 场景：高并发 OLTP 系统
 
@@ -140,6 +140,8 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
 事务读到另一个事务**未提交**的数据。
 
+以下为 MySQL InnoDB 两会话示例：B 在事务开始前设为 `READ UNCOMMITTED`，执行普通非锁定 SELECT；A 的隔离级别不影响此处，假设初始余额已提交为 100。
+
 ```
 时间线：
   事务 A                   事务 B
@@ -166,6 +168,8 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
 同一事务内两次读取**同一行**数据，结果不同（因为被其他事务修改并提交了）。
 
+以下为 MySQL InnoDB 两会话示例：A 在 BEGIN 前设为 `READ COMMITTED`，两次均为同一事务内的普通非锁定一致性读；B 在独立事务中更新并提交，初始余额已提交为 100。
+
 ```
 时间线：
   事务 A                   事务 B
@@ -188,11 +192,13 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
 **发生条件：** RC 或更低隔离级别。
 
-**解决：** RR 或更高——通过 MVCC 快照隔离同一事务的多次读取。
+**解决：** InnoDB RR 对同一事务的普通一致性读复用快照；自己的写入和锁定读是例外。Serializable 还涉及锁定读，不能一概归因于 MVCC。
 
 ## 幻读（Phantom Read）
 
 同一事务内两次查询**同一条件**，返回的行数不同（其他事务插入了新行）。
+
+以下为 MySQL InnoDB 两会话示例：A 在 BEGIN 前设为 `READ COMMITTED`，两次均为同一事务内的普通非锁定一致性读；B 在独立事务中插入并提交，初始已有 10 条符合条件的已提交记录。若 A 改用 `REPEATABLE READ`，且未自行写入、两次均为普通一致性读，则复用第一次读建立的快照，第二次仍为 10 条，而非 11 条。
 
 ```
 时间线：
@@ -218,9 +224,9 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 幻读：      行数变化（INSERT/DELETE）
 ```
 
-**发生条件：** RR 或更低（标准 SQL 定义中，RR 允许幻读）。
+**发生条件：** 上述 10→11 的普通一致性读时间线适用于 InnoDB RC（RU 也可能出现）；SQL 标准允许 RR 出现幻读，但不能据此断言 InnoDB RR 的重复普通一致性读会看到该新行。
 
-**InnoDB 的解决方案：** Gap Lock（间隙锁），在 RR 级别也防止了幻读。但对于快照读（普通 SELECT），MVCC 本身已经避免了幻读——只有当前读（SELECT ... FOR UPDATE/LOCK IN SHARE MODE）才需要 Gap Lock 防护。
+**InnoDB 的边界：** RR 中重复的普通一致性读复用快照；范围锁定读可用 next-key/gap 锁阻止受保护范围内的新插入，但实际范围依索引、语句和执行计划。混用快照读与当前读或自己的写入时不能笼统保证看不到新行。
 
 ## 三类并发问题的对比
 
@@ -246,9 +252,35 @@ WHERE trx_started < NOW() - INTERVAL 5 SECOND;
 
 -- 查看当前锁等待
 SELECT * FROM performance_schema.data_lock_waits\G
+-- MySQL 8.0；\G 是 mysql 客户端终止符而非标准 SQL。
 ```
 
-> [!tip]- **工程要点**：脏读在实践中很少遇到（RU 极少使用）。不可重复读在高并发写入场景很常见，RC 级别下如果业务要求同一事务内读一致性，需要应用层加锁。幻读最容易在"检查且插入"的场景出现（如注册时检查用户名是否存在），Gap Lock 在 RR 级别下防护，但在 RC 级别下需要用应用层唯一约束或悲观锁来防止。
+> [!tip]- **工程要点**：脏读在实践中很少遇到（RU 极少使用）。不可重复读在高并发写入场景很常见，RC 级别下如需跨语句一致性，应按业务选择合适隔离级别或经验证的锁定方案。幻读常见于"检查且插入"：RR 的范围锁仅保护实际锁住的范围，不能代替约束；用户名唯一性应优先由数据库唯一约束保证，RC 也可使用经过验证的悲观锁方案。
+
+# 推演：检查余额与原子扣款
+
+两个事务都先读到余额 100，各自在应用层算出 100-80，再各自写 20；最终余额 20，虽不为负却错误接受了两笔。RR 快照并不能替业务维护这个不变量。应在同一条语句中判断并修改，检查受影响行数：
+
+```sql
+-- 在一次性测试库中，account(id PRIMARY KEY, balance INT NOT NULL)
+UPDATE account SET balance = balance - 80 WHERE id = 1 AND balance >= 80;
+-- affected_rows=1 才是扣款成功；0 为不存在或余额不足
+```
+
+并发写同一行时后来的更新等待后重新判断条件；若业务还涉及订单、消息和重试，需同事务维护订单和幂等键，外部消息使用可靠投递设计。以下是串行交错的**模型模拟**，不是 MySQL 测试：
+
+```python
+balance = 100
+def debit(amount):
+    global balance
+    if balance >= amount:
+        balance -= amount
+        return True
+    return False
+assert [debit(80), debit(80)] == [True, False]
+assert balance == 20
+print("conditional debit: 1 accepted, balance=20")
+```
 
 # 考察题目
 

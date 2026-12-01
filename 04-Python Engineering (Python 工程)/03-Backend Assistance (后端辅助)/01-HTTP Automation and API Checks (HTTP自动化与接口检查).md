@@ -76,6 +76,48 @@ def health(url: str, timeout: float = 3.0) -> dict[str, object]:
 
 **参考资料：** 下一步：[02-Data Processing Boundaries (数据处理边界)](<./02-Data Processing Boundaries (数据处理边界).md>)
 
+
+# 从本地服务走通检查
+
+上面的 `health` 是函数定义；把下面代码接在同一文件末尾后用 Python 3.11+ 运行。它在本机临时端口提供两个响应，不访问外网：首次返回对象，第二次返回数组，验证契约而不只是验证 HTTP 200。
+
+```python
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = b'{}' if self.path == '/ok' else b'[]'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format, *args):
+        pass
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+thread = Thread(target=server.serve_forever)
+thread.start()
+try:
+    base = f'http://127.0.0.1:{server.server_port}'
+    assert health(base + '/ok') == {}
+    try:
+        health(base + '/array')
+    except ValueError as exc:
+        assert 'expected JSON object' in str(exc)
+    else:
+        raise AssertionError('array must be rejected')
+    print('HTTP contract OK')
+finally:
+    server.shutdown()
+    thread.join()
+    server.server_close()
+```
+
+这个测试只证明两个响应分支；它没有证明 TLS、实际服务认证、总 deadline 或重试。函数返回对象不意味着业务健康，还需检查例如 `status == "ok"` 的具体契约。异常链可能包含原始网络异常；生产日志若输出完整 traceback 也必须脱敏，不能只看外层消息。
+
+
 # 考察题目
 
 ## 1. 动手题
@@ -91,3 +133,10 @@ def health(url: str, timeout: float = 3.0) -> dict[str, object]:
 
 > [!note]- 参考答案
 > 超时可能发生在服务已提交之后，盲目重试会重复副作用；需要幂等键、可查询结果或明确不重试，并限制次数、退避和总时间预算。
+
+## 3. 契约自测
+
+服务返回 `200` 和 `{"status":"down"}`，上述函数会成功还是失败？
+
+> [!note]- 参考答案
+> 会返回字典：函数只检查类型，不知道业务字段含义。调用方应按服务契约检查 `status`，并测试缺字段和未知值。

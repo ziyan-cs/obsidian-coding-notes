@@ -4,119 +4,134 @@ review_due:
 tags: [topic/concurrency, topic/systems]
 ---
 
-> [!abstract] 本篇要点
-> 分清模式转换、线程切换与地址空间切换，理解调度目标之间的冲突，并用当前 Linux 的调度类与 EEVDF 模型解释实际行为。
+# 上下文切换与调度
 
-# 一次切换究竟换了什么
+一次 `read()` 返回、一次时钟中断、一次阻塞，都可能让 CPU 换一个执行对象，换掉的东西却不同。这篇把切换拆成模式转换、线程切换、地址空间切换三层，再解释调度器为何必须在吞吐、延迟、公平与实时之间取舍。
 
-**上下文（context）**是任务继续执行所需的状态，包括程序计数器、栈指针、通用寄存器、部分控制状态以及内核维护的调度信息。切换时保存多少状态取决于架构、内核路径和是否使用了相关扩展状态。
+## 先看它接在哪
 
-| 场景 | 特权级变化 | 当前线程变化 | 地址空间变化 |
-|---|---:|---:|---:|
-| 普通系统调用后返回 | 是 | 通常否 | 通常否 |
-| 同进程线程 A → B | 不一定 | 是 | 通常否 |
-| 进程 A → B | 不一定 | 是 | 通常是 |
-| 中断处理后返回原任务 | 是 | 否 | 通常否 |
+先补三块背景：特权级与中断在 [01-Computer System Overview (计算机系统总览)](<./01-Computer System Overview (计算机系统总览).md>) 与 [05-Operating System Overview and Boot (操作系统总览与启动)](<./05-Operating System Overview and Boot (操作系统总览与启动).md>)；线程与进程的区别在 [06-Processes and Threads (进程与线程)](<./06-Processes and Threads (进程与线程).md>)；地址空间与 TLB 在 [08-Virtual Memory Paging and Allocation (虚拟内存、分页与分配)](<./08-Virtual Memory Paging and Allocation (虚拟内存、分页与分配).md>)。整体性能视角见 [12-Performance and System Thinking (性能与系统思维)](<./12-Performance and System Thinking (性能与系统思维).md>)。
 
-因此，“进入内核 = 上下文切换 = 刷新全部 TLB”是错误链条。地址空间切换可能改变页表根，但现代处理器可用 PCID/ASID 给 TLB 项打标签，内核也会尽量避免无条件全量失效。
+## 一次切换究竟换了什么
+
+**上下文**是继续执行所需的全部状态：程序计数器、栈指针、通用寄存器、标志位、浮点/SIMD 状态、TLS 基址（x86-64 上是 FS/GS base）、内核栈指针与调度信息。要分清三件事：
+
+| 场景 | 换了什么 | 没换什么 |
+|---|---|---|
+| 系统调用返回（如 `getpid`） | 特权级、内核栈帧 | 线程、地址空间 |
+| 同进程线程 A 切到 B | 寄存器组、栈指针、TLS 基址 | 页表根（CR3） |
+| 进程 A 切到 B | 上述全部加页表根与 mm 结构 | 无 |
+
+```mermaid
+flowchart LR
+  A[用户态运行] -->|系统调用或中断| B[内核，同一任务]
+  B -->|阻塞或被抢占| C[调度器]
+  C -->|同地址空间| D[换寄存器与栈]
+  C -->|跨进程| E[换页表根与 TLB]
+```
+
+所以"进内核 = 上下文切换 = 刷新整个 TLB"是错误链条。换地址空间要换页表根，但现代处理器用 PCID/ASID 给 TLB 项打标签，避免全量失效；只换线程时页表根不动。连续 30 万次 `getpid()` 的自愿切换为 0。
 
 ## 成本不只是保存寄存器
 
-直接成本包括内核调度路径和寄存器保存/恢复；间接成本常更大：
+直接成本是进出内核、保存恢复寄存器、选任务，量级在微秒上下。更大的部分是间接成本：工作集不在缓存、分支预测与预取状态失配、跨核迁移的一致性流量、跨 NUMA 节点的远端内存，以及任务过多时的队列与锁竞争。因此不存在通用的"切换固定耗时"，数字必须附 CPU、内核版本、负载与分位数。
 
-- 新任务的指令与数据工作集不在缓存；
-- 分支预测、TLB 和预取状态与新任务不匹配；
-- 多核迁移带来缓存一致性与 NUMA 远端访问；
-- 任务过多造成运行队列竞争和尾延迟。
+## 调度目标彼此冲突
 
-不存在跨机器通用的“切换固定耗时”。测量必须说明 CPU、内核、频率策略、负载、是否跨核和统计分位数。
+吞吐量偏好长时间片与少切换，响应时间偏好短时间片与抢占，公平性要求长期份额与权重成比例，截止期要求可预测的预算。调大时间片提升吞吐、伤害交互延迟；追求严格公平会频繁抢占；给实时任务绝对优先，普通任务就可能长期得不到 CPU。FCFS 有护航效应，SJF 需预知运行时间，轮转以时间片换响应性，优先级调度需老化防饥饿。
 
-# 调度要优化哪些目标
+## Linux 的调度类与优先级
 
-调度器面对互相冲突的目标：
+Linux 按类分层，高类严格压过低类：
 
-- **吞吐量（throughput）**：单位时间完成更多工作；
-- **周转时间（turnaround time）**：提交到完成；
-- **响应时间（response time）**：提交到首次获得服务；
-- **公平性（fairness）**：长期 CPU 份额符合权重；
-- **截止期（deadline）**：在约束时间前完成；
-- **开销与局部性**：减少调度和迁核成本。
-
-经典算法帮助建立直觉：FCFS 简单但有护航效应；SJF/SRTF 能降低理想条件下的平均等待，却需要预测运行时间；Round Robin 用时间片换响应性；优先级调度可能饥饿，需老化等机制；MLFQ 用历史行为近似区分交互与 CPU 密集任务。
-
-# Linux 调度框架
-
-Linux 按调度类组织策略，常见顺序与语义如下：
-
-| 类/策略 | 典型用途 | 核心约束 |
+| 调度类与策略 | 优先级 | 行为与代价 |
 |---|---|---|
-| Deadline：`SCHED_DEADLINE` | 有 runtime/deadline/period 模型的任务 | 需要准入与严格预算 |
-| 实时：`SCHED_FIFO`、`SCHED_RR` | 低延迟、明确优先级 | 高优先级任务可长期压制普通任务 |
-| 公平类：`SCHED_OTHER` | 普通进程 | 按权重分配 CPU，并兼顾响应性 |
-| Idle | 仅在没有其他任务时 | 最低优先级 |
+| `SCHED_DEADLINE` | 无优先级，按截止期 | runtime/deadline/period 模型，需准入控制 |
+| `SCHED_FIFO` / `SCHED_RR` | 1–99 | 固定优先级；FIFO 不轮转，RR 默认 100 ms |
+| `SCHED_OTHER` / `SCHED_BATCH` | nice −20–19 | 按权重分 CPU，由公平类选任务 |
+| `SCHED_IDLE` | 最低 | 只在没有其他可运行任务时运行 |
 
-不要把 `nice` 值理解为毫秒时间片；它影响普通任务的相对权重。
+`SCHED_DEADLINE` 自 3.14 引入；实时类受 `sched_rt_runtime_us` 限制，本机为 950000/1000000，即默认最多占 95% CPU，防止实时任务锁死系统。`nice` 不是毫秒而是权重（nice 0 对应 1024）：调到 19 仍在 `SCHED_OTHER` 类内，只是份额变小。非特权用户可设 `SCHED_BATCH`（`ps` 显示 `B`），设 `SCHED_FIFO` 会报"不允许的操作"，实时优先级需要 `CAP_SYS_NICE`。
 
 ## 从 CFS 到 EEVDF
 
-旧资料常用 CFS 的虚拟运行时间与红黑树解释公平类。Linux 自 6.6 起开始向 **EEVDF（Earliest Eligible Virtual Deadline First）** 过渡，当前学习应保留历史背景，但以 EEVDF 为主：
+2.6.23 起的 CFS 用 `vruntime` 与红黑树最左节点选任务，这仍是按权重公平的入口，但已不是当前规则。自 Linux 6.6 起公平类改用 **EEVDF**（Peter Zijlstra 2023 年提案）：**lag** 是应得与已得服务之差，按权重折算成虚拟时间，为正表示还欠它 CPU；**eligible** 指 lag 非负，避免占便宜的任务继续抢；**virtual deadline** 在 eligible 任务中按请求的切片算出，选最早者，切片短的任务因此更早被选中。
 
-1. 根据任务应得 CPU 份额计算 **lag**；非负 lag 表示任务尚“欠着”CPU 时间。
-2. 在 eligible 的任务中比较虚拟截止期（virtual deadline）。
-3. 选择最早虚拟截止期任务，使权重公平与低延迟请求能统一表达。
+睡眠任务也在演进：入睡后留在队列中延迟出队，lag 随虚拟时间衰减，防止短睡重置负 lag；6.6 起还可经 `sched_setattr()` 请求切片。本机 6.18 上 `chrt -p` 报出的 sched_runtime 为 2.8 ms，应按切片请求理解。
 
-实现会随内核版本演进，不应背诵某个树节点字段作为永久接口。生产分析首先记录 `uname -r`，再对应版本文档和源码。
+6.6 是过渡起点，接口名与 nice 语义大体未变；结论先看 `uname -r`。
 
-# 多核调度的额外问题
+## 多核：亲和性、负载均衡与 NUMA
 
-- **CPU affinity** 限制任务可运行的 CPU；绑核能改善局部性，也可能造成负载不均。
-- 调度域需要在核心、共享缓存、NUMA 节点之间做负载均衡。
-- SMT 逻辑 CPU 共享执行资源，并不等于两个完整物理核心。
-- cgroup CPU 控制用于容器份额和上限；被 throttling 的任务不一定是代码变慢。
+亲和性限制任务可用的 CPU 集合，绑核提高缓存命中、减少迁移（`taskset -c 0` 后 `Cpus_allowed_list` 为 `0`），代价是挤在同一核排队。负载均衡由调度域分层完成：先在 SMT 兄弟间搬，再跨核、跨节点。本机 `lscpu` 显示 8 核 16 线程，`cpu0/topology/thread_siblings_list` 为 `0-1`，即 0 与 1 共享执行单元。NUMA 决定内存距离，本机 2 个节点但 node1 为空，是虚拟化视图。cgroup 的 `cpu.max` 再加一层配额，throttling 表现为"跑一会儿停一会儿"。
 
-# 观察与实验
+## 实测：把切换数出来
 
-```bash
-uname -r
-ps -eo pid,tid,psr,stat,ni,cls,rtprio,comm | head
-pidstat -w 1
-vmstat 1
-perf sched record -- sleep 5
-perf sched latency
+本机实测，`/proc/self/status` 的两个计数器分别记录主动让出与被抢占：
+
+| 场景 | voluntary | nonvoluntary |
+|---|---|---|
+| 30 万次 `getpid()` | +0 | +3 |
+| 300 次 `sleep(1 ms)` | +300 | +1 |
+| 忙等 2 s，独占 CPU0 | 0 | 7 |
+| 同上，另有 3 个忙任务 | 0 | 168 |
+
+末两行是同一程序：竞争下被抢占涨了二十多倍，自愿切换仍为 0；每次 `sleep` 则对应一次自愿切换。
+
+```console
+$ taskset -c 0 ./pp 50000 0 0
+cpu 0<->0  round-trips=50000  total=356.9 ms  per-switch=3569 ns
+$ taskset -c 0-8 ./pp 50000 0 8
+cpu 0<->8  round-trips=50000  total=776.8 ms  per-switch=7768 ns
 ```
 
-`pidstat -w` 区分自愿与非自愿切换；数量高不自动等于问题。把切换率与 CPU 利用率、运行队列、延迟分位数及业务吞吐一起解释。
+同核再测为 2137 ns，单次测量不足以定论；跨核更慢是因为唤醒要走 IPI。`ctxt` 只是累计值，能看趋势不能归因，`procs_running` 才是在排队的信号。`perf sched latency` 本机未安装，未实测。
 
-# 检查理解
+### 调度算法作为模型
 
-1. 系统调用为什么通常不是调度意义上的上下文切换？
-2. 同进程线程切换与跨进程切换，哪些缓存/地址状态可能不同？
-3. 公平、响应性和吞吐为什么无法同时无限提高？
-4. EEVDF 的 eligible、lag 和 virtual deadline 各解决什么问题？
+FCFS 简单但可能发生护航效应；理想 SJF/SRTF 可降低平均等待但依赖运行时间预测；Round Robin 用时间片改善响应；优先级调度可能饥饿，可用老化缓解；MLFQ 根据历史行为近似分类。它们是比较目标的模型，不是对所有 Linux 调度类实现的描述。
 
-> [!summary] 本篇结论
-> 上下文切换的真正成本来自执行状态和工作集变化；调度则是在公平、响应、吞吐与实时约束间做策略选择。分析 Linux 时必须绑定内核版本，当前公平类应从 EEVDF 而非只从旧 CFS 叙述出发。
+## 必须记住的结论
 
-## 权威依据
+- 进内核、换线程、换地址空间是三件事，只有最后一件动页表根与 TLB。
+- 切换的主要成本是工作集与预测状态失效，不是保存寄存器。
+- 时间片变大利于吞吐、伤害响应，公平与低延迟需要额外机制折中。
+- Linux 按类分层：Deadline 高于实时，实时高于公平，公平高于 idle；nice 是权重。
+- 自 Linux 6.6 起公平类采用 EEVDF 的 lag 与虚拟截止期规则。
+- 多核上亲和性与负载均衡互相拉扯，跨核迁移与 NUMA 远端访问是独立成本。
+- 切换次数只说明发生了多少次，不说明在等什么。
 
-- [Linux EEVDF Scheduler](https://docs.kernel.org/scheduler/sched-eevdf.html)
+> [!warning] 常见误区
+> - "系统调用必然引起上下文切换"。30 万次 `getpid()` 的自愿切换为 0。
+> - "切换耗时是固定值"。同机两次同核测量就有 2.1 与 3.6 微秒之差，跨核 7.8 微秒。
+> - "nice 值就是时间片毫秒数"。nice 改变权重，任务仍在同一调度类内。
+> - "EEVDF 已完全取代 CFS"。6.6 起才过渡，接口大体未变，细节按版本核对。
+
+## 练习
+
+**第 1 题（机制）** 说明以下情形各换掉了哪些状态，哪个会改动页表根：A. `read()` 命中页缓存后返回；B. 同进程线程 A 让出 CPU 给线程 B；C. 进程 A 被进程 B 抢占。
+
+**第 2 题（实测）** 只用 `/proc/self/status`、`taskset` 和一个忙等循环，设计实验区分自愿与非自愿切换，写出命令、预期结果与判读标准。
+
+**第 3 题（分析）** 某服务每秒 8 万次切换，CPU 利用率 30%，运行队列 0.5，p99 延迟升高。列出三条排查路径，并说明什么证据会推翻"切换是根因"。
+
+> [!note]- 参考答案（第 1 题）
+> A 只换特权级与内核栈帧，页表根不动。B 换寄存器、栈指针、TLS 基址与内核栈，地址空间不变，TLB 项仍有效。C 还要换页表根（CR3），TLB 按 PCID/ASID 区分或失效。判据是有没有换 mm 结构。
+
+> [!note]- 参考答案（第 2 题）
+> 忙等程序定期读两个计数器。空载核上跑 `taskset -c 0 ./spin 2`，预期 voluntary=0、nonvoluntary 很小（本机 7）；再起三个同样进程绑同核，预期 nonvoluntary 明显上升（本机 168）。换成 300 次 1 ms `sleep`，voluntary 约等于睡眠次数（本机 300）。判读：自愿计数跟随阻塞，非自愿跟随"可运行任务数超过 CPU 数"。
+
+> [!note]- 参考答案（第 3 题）
+> 一看线程状态与阻塞栈：大量线程处于 `S` 且在等锁或网络，切换只是症状。二看运行队列与配额：`procs_running` 长期大于 CPU 数说明在排队，`cpu.max` 限流也会造成切换多而利用率低。三看切换类型：非自愿占比高指向 CPU 争抢，自愿占比高指向 I/O 或锁。若切换率升高而 p99 不变，"切换是根因"不成立。
+
+## 参考资料
+
+- [EEVDF Scheduler](https://docs.kernel.org/scheduler/sched-eevdf.html)，内核文档，6.6 起的过渡与 lag 机制。
+- [CFS Scheduler](https://docs.kernel.org/scheduler/sched-design-CFS.html)，历史实现，对照 vruntime。
+- [sched(7)](https://man7.org/linux/man-pages/man7/sched.7.html)，调度策略与优先级语义。
+- [sched_setattr(2)](https://man7.org/linux/man-pages/man2/sched_setattr.2.html)，6.6 起可请求切片。
+- 实测环境：Linux 6.18.57，AMD Ryzen 7 8745HS（8 核 16 线程），util-linux 2.42.3，非特权用户。
+
+### 原文依据与学习路径
+
 - [Linux Scheduler documentation](https://docs.kernel.org/scheduler/index.html)
-- [sched(7)](https://man7.org/linux/man-pages/man7/sched.7.html)
-
-下一步：[08-Virtual Memory Paging and Allocation (虚拟内存、分页与分配)](<./08-Virtual Memory Paging and Allocation (虚拟内存、分页与分配).md>)
-
-# 考察题目
-
-## 1. 动手题
-
-让一个线程忙算、一个线程睡眠、一个线程等锁，采集状态和上下文切换数据，判断每个线程在等什么。
-
-> [!note]- 验收要点
-> 忙算偏运行态，睡眠和锁等待偏阻塞；对照线程栈和自愿/非自愿切换，不仅看总数。
-
-## 2. 机制追问
-
-服务线程频繁切换但 CPU 利用率不高，可能在等什么？怎样验证？
-
-> [!note]- 参考答案
-> 可能等待 I/O、锁或调度；切换次数本身不是根因。先看线程状态、运行队列、阻塞栈与系统调用，再区分自愿阻塞和抢占切换。

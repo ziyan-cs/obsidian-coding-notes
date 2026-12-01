@@ -155,6 +155,37 @@ return s;   // NRVO 可省略复制/移动；即使 C++17 也并非强制
 
 **参考资料：** 下一步：[03-Smart Pointers (智能指针)](<./03-Smart Pointers (智能指针).md>)
 
+# 实战：区分转换与实际移动
+
+C++17 示例分别检查 `std::move` 表达式本身和用它初始化目标的区别。这里自定义类型明确约定移动后 `value` 为零；这不是所有类型的通用保证。
+
+```cpp
+#include <cassert>
+#include <utility>
+struct Box {
+    int value;
+    explicit Box(int v) : value(v) {}
+    Box(const Box&) = default;
+    Box(Box&& other) noexcept : value(other.value) { other.value = 0; }
+};
+int main() {
+    Box a{7};
+    (void)std::move(a);
+    assert(a.value == 7);
+    Box b(std::move(a));
+    assert(b.value == 7 && a.value == 0);
+}
+```
+
+若源对象为 `const Box`，`std::move` 得到 `const Box&&`，通常不能绑定到需要修改源的 `Box&&` 移动构造；若拷贝构造可用就可能复制。不能据 `move` 这个名字推断资源一定转移。
+
+## 自测：先推导再运行
+
+例子中只执行 `(void)std::move(a)` 后 a.value 是多少？随后构造 b 呢？
+
+> [!note]- 核对答案
+> 前者仍为 7；构造 b 后 b.value 为 7、a.value 为 0。这是 Box 实现的契约，不是所有类型的移动后状态。
+
 # 考察题目
 
 ## 1. 动手题
@@ -162,11 +193,11 @@ return s;   // NRVO 可省略复制/移动；即使 C++17 也并非强制
 写带拷贝/移动日志的类型，分别传左值、`std::move(x)` 和临时对象；记录调用并测试移动后可用操作。
 
 > [!note]- 验收要点
-> `std::move` 本身无移动副作用；是否发生移动由重载和消除规则决定，源对象保持有效但状态按类型契约处理。
+> `std::move` 本身无移动副作用；是否发生移动由重载和消除规则决定，标准库类型的移动后对象通常保持有效但值未指定；自定义类型则按其自身契约处理。
 
 ## 2. 机制追问
 
 调用 std::move(x) 后是否发生了移动？x 还能用吗？
 
 > [!note]- 参考答案
-> std::move 只是把表达式转为可绑定右值引用的形式，真正移动取决于目标操作；x 仍有效但状态可能未指定，应只做其类型保证的操作。
+> std::move 只是把表达式转为可绑定右值引用的形式，真正移动取决于目标操作；标准库对象移动后通常有效但值未指定；自定义类型的状态与可用操作取决于其契约。

@@ -22,13 +22,13 @@ finally:
     metrics.flush()
 ```
 
-`else` 只在 try 未抛异常时执行，避免把后续代码的错误误捕获；`finally` 无论如何执行，适合必须收尾的动作。`raise ... from exc` 保留因果链；`raise` 原样重新抛出当前异常。不要记录一次又重新抛出，让每一层重复打印相同堆栈。
+`else` 只在 try 未抛异常时执行，避免把后续代码的错误误捕获；`finally` 在正常控制流离开或异常展开时执行，适合必须收尾的动作；强杀或解释器崩溃不保证执行。`raise ... from exc` 保留因果链；`raise` 原样重新抛出当前异常。不要记录一次又重新抛出，让每一层重复打印相同堆栈。
 
 自定义异常按调用者需要处理的语义分组，例如 `ConfigError`、`TransientRemoteError`、`InvalidInputError`。不要为每一句错误信息创建一个类型，也不要用异常承载正常的大量分支。
 
 # Context manager 协议
 
-`with manager as value` 调用 `__enter__`，离开作用域时调用 `__exit__`；即使正文抛异常也会退出。`__exit__` 返回真值会抑制异常，除非确实完成处理，否则应返回假值。
+`with manager as value` 调用 `__enter__`；进入成功后离开作用域时调用 `__exit__`，即使正文抛异常也会调用。`__exit__` 返回真值会抑制异常，除非确实完成处理，否则应返回假值。
 
 ```python
 from contextlib import contextmanager
@@ -73,6 +73,42 @@ def error_rate(statuses: Iterable[int]) -> float:
 
 注意 `finally` 中的操作若再次抛错，可能遮蔽原始异常；事务示例的 `commit()` 也可能失败，是否需要回滚取决于连接与数据库协议，不能把“提交失败”当成一定没有发生副作用。上面的 context manager 管理的是事务状态，并不自动关闭由调用方持有的连接。
 
+# 实操：异常传播和释放
+
+`__enter__` 成功返回后，`with` 才保证正常离开或异常展开时调用 `__exit__`；若 `__enter__` 中途失败，管理器自身必须清理已获取资源。进程被强杀或解释器崩溃也不能保证执行清理。下面验证正常和失败两条路径，以及标注不会阻止错误类型进入函数。
+
+```python
+class Resource:
+    def __init__(self):
+        self.releases = 0
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        self.releases += 1
+        return False  # 不吞掉异常
+
+def positive(value: int) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError("expected positive integer")
+    return value
+
+normal = Resource()
+with normal:
+    assert positive(2) == 2
+failed = Resource()
+try:
+    with failed:
+        positive("2")  # 标注不会拦截，显式校验才会拒绝
+except ValueError:
+    pass
+else:
+    raise AssertionError("expected ValueError")
+assert normal.releases == failed.releases == 1
+print("cleanup and validation: ok")
+```
+
+事务示例只捕获 `Exception`：`KeyboardInterrupt` 等 `BaseException` 子类不会走其回滚分支，因此生产事务管理需依据驱动契约处理取消、回滚失败和连接关闭；不可把它当作所有退出路径均回滚的完整实现。
+
 # 考察题目
 
 ## 1. 动手题
@@ -88,3 +124,5 @@ with 块内抛异常，资源一定会释放吗？类型标注能阻止运行时
 
 > [!note]- 参考答案
 > 正确实现的 __exit__ 会被调用，但释放失败和异常抑制仍要处理；类型标注主要供静态分析，不自动执行运行时校验。
+
+> 相关：[[03-Exceptions and Debugging (异常与调试)]]

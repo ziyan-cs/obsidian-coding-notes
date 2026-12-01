@@ -24,7 +24,7 @@ ConfigMap 保存非敏感配置，Secret 保存敏感数据对象，但 Kubernet
 三类探针回答不同问题：
 
 - startupProbe：慢启动应用是否已经完成初始化；成功前抑制 liveness/readiness 的干扰。
-- readinessProbe：当前实例是否可以接收新流量；失败应从 Service endpoints 移除，但不一定重启。
+- readinessProbe：当前实例是否可以接收新流量；失败时对应 EndpointSlice endpoint 通常变为 not ready、停止接收普通 Service 流量，而不是一定从对象移除；也不因 readiness 单独重启。`publishNotReadyAddresses` 等配置会改变这一默认行为。
 - livenessProbe：进程是否陷入无法自行恢复的状态；失败会触发重启。
 
 不要让 liveness 依赖数据库、缓存等共享下游，否则下游故障可能导致所有 Pod 同时重启。readiness 可以反映关键依赖，但要防止短抖动造成流量雪崩。探针超时和阈值必须覆盖最坏但仍健康的响应时间。
@@ -41,6 +41,8 @@ livenessProbe:
   httpGet: { path: /live, port: 8080 }
   periodSeconds: 10
 ```
+
+探针失败不是瞬时的：kubelet 按配置周期检测，连续失败达到 `failureThreshold` 才采取对应动作；startup 成功后才开始另两类探针。上例 startup 的 30 次、2 秒是约一分钟的预算，实际时间还受探测耗时、调度及其他配置影响，并非严格计时器。HTTP 成功与否还要看响应状态；要在应用实现对应端点，YAML 不会自动创建它们。[探针机制](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-probes)
 
 # 发布与回滚
 
@@ -88,6 +90,9 @@ kubectl rollout history deployment/<name>
 
 说明一次新版本从镜像进入 Deployment，到 Pod Ready、Service 接流量、指标确认成功的完整过程；指出代码回滚不能自动撤销哪些外部状态。
 
+> [!note]- 参考答案
+> Deployment 模板更新触发新 ReplicaSet，调度和启动后探针确认 Ready，EndpointSlice 和数据面异步更新，随后以真实请求、错误率与延迟验证；回滚模板不撤销数据库、消息或外部副作用。
+
 官方参考：[Kubernetes Secrets](https://kubernetes.io/docs/concepts/configuration/secret/) · [Configure Probes](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/) · [Deployments](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)
 
 # 考察题目
@@ -105,3 +110,10 @@ kubectl rollout history deployment/<name>
 
 > [!note]- 参考答案
 > 数据库短暂故障会让所有实例反复重启，扩大故障；liveness 检查进程是否需重启，readiness 表示能否接流量，startup 保护慢启动。
+
+## 3. 推演题：慢启动与回滚
+
+初始化约 40 秒，startupProbe 的 periodSeconds=2、failureThreshold=30；数据库短暂不可用时 readiness 失败。分别预测启动阶段、流量和回滚边界。
+
+> [!note]- 参考答案
+> 若启动探测在失败阈值前成功，liveness/readiness 才开始；约 60 秒是粗略预算而非精确截止。readiness 失败使该端点通常不再作为普通 Service 流量目标，不因此单独重启；回滚 Deployment 模板不会恢复已修改数据库数据。应结合超时、传播延迟与实际负载验证。

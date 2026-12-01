@@ -15,7 +15,7 @@ tags: [topic/systems]
 which <cmd>          # 查找命令的 PATH 路径
 type <cmd>           # 判断命令类型：builtin（Shell 内置）或 external（外部二进制）
   # builtin: cd, help, type, echo, export（Shell 自带，当前进程执行）
-  # external: ls, cat, find, date（独立二进制，fork 子进程执行）
+  # external: ls, cat, find, date（外部程序；一般在子进程中执行，也可能由 exec 直接替换 shell）
 
 help <cmd>           # 查看内置命令帮助
 <cmd> --help         # 查看外部命令帮助
@@ -158,7 +158,7 @@ sort -r <file>                # 倒序
 sort -k 2 <file>              # 按第 2 列排序
 sort -t ',' <file>            # 指定分隔符
 
-uniq <file>                   # 去重（必须先排序！）
+uniq <file>                   # 合并相邻重复行；全局去重通常先排序
 uniq -c <file>                # 显示重复次数
 uniq -d <file>                # 只显示重复行
 uniq -u <file>                # 只显示不重复行
@@ -195,8 +195,8 @@ tr 'a-z' 'A-Z' < <file>       # 小写转大写
 tr -d '\n' < <file>           # 删除换行符
 tr -s ' ' < <file>            # 压缩连续空格
 
-xargs -n 1 < <file>           # 每行一个参数执行
-find . -name "*.tmp" | xargs rm  # 查找并删除（慎用）
+xargs -n 1 < <file>           # 默认按空白及引号解析，不保证每行一个参数
+find . -name "*.tmp" -print0 | xargs -0 -r printf "%s\n"  # 先安全预览；GNU xargs
 xargs -I {} cp {} /backup/    # 用 {} 作占位符
 ```
 
@@ -218,7 +218,7 @@ tar -jcvf archive.tar.bz2 <dir>  # 打包 + bzip2 压缩
 tar -jxvf archive.tar.bz2        # 解压
 ```
 
-> **注意**：`-f` 必须紧跟压缩包名，放在最后。跨平台优先用 `.tar.gz` 或 `.zip`。
+> **注意**：`-f` 的参数是压缩包名；组合短选项时将 `f` 放在最后，紧接包名。跨平台优先用 `.tar.gz` 或 `.zip`。
 
 ### gzip / bzip2 / zip
 
@@ -275,7 +275,7 @@ cmd > file           # 标准输出重定向（覆盖）
 cmd >> file          # 标准输出重定向（追加）
 cmd 2> err.log       # 标准错误重定向
 cmd > out.log 2>&1   # 标准输出和错误合并重定向
-cmd > /dev/null      # 丢弃所有输出
+cmd > /dev/null      # 丢弃标准输出；标准错误仍保留
 
 cmd1 | cmd2          # 管道：cmd1 的输出作为 cmd2 的输入
 cmd | tee file       # 同时输出到终端和文件
@@ -312,8 +312,8 @@ dt2=`date`                     # 旧写法，不推荐
 $0       # 脚本自身文件名
 $1 ~ $9  # 位置参数（${10} 获取第 10 个参数）
 $#       # 参数个数
-$@       # 所有参数（独立列表："a" "b" "c"）
-$*       # 所有参数（单个字符串："a b c"）
+$@       # 用 "$@" 时，每个位置参数保持为独立参数
+$*       # 用 "$*" 时，以 IFS 首字符连接成一个参数
 $?       # 上一条命令退出码（0=成功，非0=失败）
 $$       # 当前脚本 PID
 $!       # 上一个后台进程 PID
@@ -482,6 +482,25 @@ trap cleanup EXIT
 - [ShellCheck Wiki](https://www.shellcheck.net/wiki/)
 - [POSIX Shell Command Language](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html)
 
+# 可实测：管道状态与引用
+
+在 Bash 中运行，不创建文件；第一组展示默认管道只报告末段，第二组开启 `pipefail`。后者取最右侧非零状态，而不是永远取第一段。
+
+```bash
+bash -c 'false | true; printf "default=%s\n" "$?"'
+bash -o pipefail -c 'false | true; printf "pipefail=%s\n" "$?"'
+name='a b'; printf '<%s>\n' "$name"
+```
+
+预期依次为 `default=0`、`pipefail=1`、`<a b>`。反例 `printf '<%s>\n' $name` 会在默认 IFS 下变成两个参数；若内容含通配符还可能发生路径名展开。`grep` 无匹配返回 1，并不总是故障，须按业务区分。
+
+## 自测：管道错误传播
+
+`false | true` 在默认 Bash 下为什么成功？开启 pipefail 后呢？
+
+> [!note]- 答案
+> 默认返回末段 true 的 0；pipefail 返回最右非零状态，这里是 false 的 1。保存 `$?` 要紧接命令，否则下一条命令会覆盖它。
+
 # 考察题目
 
 ## 1. 动手题
@@ -497,3 +516,28 @@ trap cleanup EXIT
 
 > [!note]- 参考答案
 > shell 默认可能只返回管道最后一段状态；需要明确 pipefail 或逐段检查，并正确引用文件名与变量，避免空格和特殊字符破坏命令。
+
+## 3. 预测题
+
+```bash
+printf 'b\na\nb\n' > f
+uniq f | wc -l
+sort f | uniq | wc -l
+false | true
+echo $?
+```
+
+先写下四个输出，再在终端验证。
+
+> [!note]- 判分锚
+> `uniq` 只合并**相邻**重复行，所以第一条是 3，第二条是 2；`false | true` 的 `$?` 是 0——管道退出码默认取最后一个命令的。答“uniq 会全局去重”或“`$?` 是 1”都记 L2。
+
+## 4. 迁移题
+
+CI 里写了 `npm test | tee build.log`，测试失败但流水线是绿的。
+
+1. 失败为什么没传出去？
+2. 两种修法分别改哪里（一种改 shell 选项，一种改取值方式）？
+
+> [!note]- 判分锚
+> `tee` 成为管道最后一个命令，退出码来自 `tee`；修法是 `set -o pipefail` 或用 `${PIPESTATUS[0]}` 取值。只答“加 `set -e`”不算——`set -e` 不看管道中间，除非同时开 `pipefail`。

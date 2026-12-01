@@ -41,9 +41,9 @@ embedding 是固定维度向量。余弦相似度比较方向：
 cos(a, b) = (a · b) / (||a|| × ||b||)
 ~~~
 
-若向量已归一化，点积与余弦排序等价；未归一化时不能想当然混用。距离阈值没有跨模型、跨数据集的通用值，换模型后必须重建索引并重新评估。
+若向量已归一化，点积与余弦排序等价；未归一化时不能想当然混用。距离阈值没有跨模型、跨数据集的通用值，换模型后应检查向量空间兼容性并重新评估；不兼容时须重算文档向量、重建索引。
 
-示例：查询“撤销 API 密钥”，文档 A 讲密钥轮换，文档 B 讲撤销令牌。A 与查询在词面上可能更接近，但如果用户需要“立即失效”，B 才是正确证据。向量分数只决定候选顺序；时间条件、业务动作和权限仍须由检索过滤、重排及最终验证处理。
+示例：查询“撤销 API 密钥”，文档 A 讲定期密钥轮换，文档 B 讲同一 API 密钥的紧急撤销。假设 B 明确说明立即失效，且适用于当前服务和权限，B 才能支持“立即失效”的回答；仅凭名称不能推断。向量分数只决定候选顺序；时间条件、业务动作和权限仍须由检索过滤、重排及最终验证处理。
 
 # 切分与检索实验
 
@@ -62,6 +62,38 @@ cos(a, b) = (a · b) / (||a|| × ||b||)
 - 摘要式记忆会丢细节，原始证据应可追溯，不能让模型摘要成为唯一事实源。
 
 **参考资料：** [NIST Generative AI Profile](https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-generative-artificial-intelligence)
+
+# 从问题到向量：一个可核对的玩具实验
+
+模型生成与向量检索不是同一件事：tokenizer 将输入切成模型词表中的 token，生成模型根据已有 token 求下一 token 分布；embedding 模型将文本映射为向量，供距离运算寻找候选。二者可以使用不同模型和 tokenizer。上下文窗口是服务对一次请求可处理 token 的限制；输入、输出如何计入及截断行为要看具体服务，不能假设都自动保留。
+
+下面的向量是**手工构造的二维示意，不是真实 embedding**。查询 `(1, 0)` 与 A `(10, 1)` 点积更高，但与 B `(1, 0)` 的余弦相似度更高。运行需 Python 3，无网络依赖：
+
+```python
+import math
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+def cosine(a, b):
+    norm = math.sqrt(dot(a, a) * dot(b, b))
+    if norm == 0:
+        raise ValueError("zero vector has no cosine")
+    return dot(a, b) / norm
+
+q, a, b = (1, 0), (10, 1), (1, 0)
+assert dot(q, a) > dot(q, b)
+assert cosine(q, a) < cosine(q, b)
+try:
+    cosine(q, (0, 0))
+except ValueError:
+    print("zero vector rejected")
+else:
+    raise AssertionError("zero vector must fail")
+print("dot: A > B; cosine: B > A")
+```
+
+预期两行依次为 `zero vector rejected`、`dot: A > B; cosine: B > A`。这只验证计算差异，不验证检索相关性；真实实验还要有人工标注及未见查询。归一化索引只对非零向量有定义。更换 embedding 后若向量空间不兼容，通常必须重算文档向量和重建索引；若供应商明确保证兼容，也要重新评估，不能一概断言。
 
 # 考察题目
 

@@ -63,6 +63,19 @@ proto3 默认值与“字段未出现”可能难以区分，需要存在性时�
 
 **参考资料：** [Protocol Buffers Programming Guides](https://protobuf.dev/programming-guides/) · [gRPC Guides](https://grpc.io/docs/guides/) · [Go Generated Code Guide](https://protobuf.dev/reference/go/go-generated/)
 
+# 演进案例：增加与删除字段
+
+假设 v1 的 `User` 用 `name = 2`，v2 增加 `description = 3`。旧 reader 通常忽略不认识的字段，新 reader 遇到旧数据则按字段 presence/默认值规则处理；这只是 wire 兼容的起点，仍要测旧服务是否允许新请求、JSON 转换和业务必填规则。透过旧组件转发时能否保留未知字段取决于具体序列化和转换路径，不应假设必然保留。
+
+若未来删除 name，应在消息内声明 `reserved 2; reserved "name";`，不要把 2 改成别的业务含义。同 wire type 的字段即使能解码，也可能被错误解释；不同 wire type 也不是自动安全的迁移策略。`optional` 可用于 proto3 标量 presence，但必须确认工具链与生成 API 支持并实测。
+
+重试创建操作时，幂等键要在服务端与创建结果原子关联；重复请求返回同一结果，同时规定键的作用域、有效期和同一键不同参数的冲突行为。仅在客户端生成 request ID 并不自动防止重复写入。
+
+## 自测：timeout 后再次 Create，为什么可能创建两次？
+
+> [!note]- 答案
+> 首次请求可能已提交但响应丢失，调用方无法仅凭 timeout 判断结果。服务端需要持久化幂等键并与业务写入原子提交，或用业务唯一约束及状态查询协调重试。
+
 # 考察题目
 
 ## 1. 动手题
@@ -78,3 +91,5 @@ Protobuf 新增字段为何通常比复用旧字段号安全？
 
 > [!note]- 参考答案
 > 字段号是线上的兼容标识；删除后复用会让旧数据被新语义误读。新增字段并保留或 reserve 旧号，验证新旧客户端超时和错误契约。
+
+> 相关：[[09-gRPC and Protobuf (gRPC 与 Protobuf)]]

@@ -225,3 +225,60 @@ Producer -> Broker -> Consumer
 
 > [!note]- 参考答案
 > 重启后可能再次消费同一消息；业务副作用需幂等或与进度记录原子协调，不能把提交 offset 当成恰好一次业务执行。
+
+> 相关：[[03-Messaging and Idempotency (消息与幂等)]]
+
+# 故障时间线：记录与进度不是同一件事
+
+假设分区 P0 的 offset 7 对应事件 E，消费者先在数据库事务中插入 `(consumer, event_id)` 唯一键并更新订单，再提交 offset 8。若数据库已提交、offset 提交前崩溃，重启从旧位置读取 E，唯一键冲突后不再执行业务更新，仍可推进位点。若先提交 offset 8 再落库，进程中途崩溃就可能永久漏掉 E。唯一键与业务更新必须在同一数据库事务中，冲突处理不能把真正的数据库故障误认为重复；去重记录保留期必须覆盖重放期。
+
+并行处理 offset 7、8 时，8 先完成不能直接提交 9，否则 7 失败后重启会跳过它。只能推进到**连续完成前缀的下一位置**；rebalance 时停止接收撤销分区的新任务，协调或取消在途工作，提交安全前缀，处理提交失败与所有权变化。单分区日志顺序不等于多线程业务效果完成顺序。
+
+Kafka 事务常用于把输出记录与输入组 offset 纳入同一个 Kafka 事务；下游使用 `read_committed` 避免读取中止事务的记录。事务 ID 需按逻辑生产者实例稳定且不与并发实例冲突，以便 fencing；这不覆盖数据库、邮件或第三方支付。生产者幂等主要消除协议重试造成的重复，并不保证应用重新发送同一业务事件也去重。对外部 API 应使用对方支持的稳定幂等键、查询与对账，超时代表结果未知，不可简单认定失败。
+
+## 可运行的事务与重放模型
+
+以下仅用内存 SQLite 模拟业务表、去重事务与独立位点，**不是 Kafka 或真实 broker 测试**。首轮落库后模拟崩溃，重放同一事件；反例模拟先推进位点后崩溃。运行应打印 `effect=1 replay=dedup; early_commit=lost`。
+
+```python
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE seen (consumer TEXT, event_id TEXT, PRIMARY KEY (consumer, event_id));
+CREATE TABLE orders (id TEXT PRIMARY KEY, effects INTEGER NOT NULL);
+INSERT INTO orders VALUES ('order-1', 0);
+""")
+
+def apply(event_id):
+    with db:
+        inserted = db.execute(
+            "INSERT INTO seen VALUES (?, ?) ON CONFLICT DO NOTHING",
+            ("billing", event_id),
+        ).rowcount
+        if inserted:
+            db.execute("UPDATE orders SET effects=effects+1 WHERE id=?", ("order-1",))
+    return bool(inserted)
+
+broker_offset = 7
+assert apply("event-1")             # 落库成功，提交位点之前崩溃
+assert broker_offset == 7
+assert not apply("event-1")         # 重放被去重
+broker_offset = 8
+assert db.execute("SELECT effects FROM orders").fetchone()[0] == 1
+
+# 反例：提前确认后崩溃，未执行的事件不会从已提交位点自动重读。
+early_offset = 8
+applied_second_event = False
+assert early_offset == 8 and not applied_second_event
+print("effect=1 replay=dedup; early_commit=lost")
+```
+
+去重 ID 应标识业务事件而非盲目使用订单 ID：一个订单可能有多个合法事件；多消费者共享表时还应隔离消费方。生产环境还需处理事务回滚、位点保留、分区所有权和故障恢复；示例没有测试客户端、broker、并发和持久化。
+
+## 补充验收：连续位点
+
+分区 7、8 并行处理，8 成功而 7 尚未完成，是否可以提交 9？同一订单产生支付与退款事件，可以只用订单 ID 去重吗？
+
+> [!note]- 参考答案
+> 不可提交 9，否则可能跳过 7；仅提交连续完成前缀。不能仅用订单 ID：支付与退款是不同合法事件，应使用稳定且作用域明确的事件 ID 或业务操作 ID。

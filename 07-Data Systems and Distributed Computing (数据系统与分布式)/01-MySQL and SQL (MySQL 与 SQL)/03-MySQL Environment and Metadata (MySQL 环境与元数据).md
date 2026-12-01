@@ -108,3 +108,21 @@ SHOW VARIABLES LIKE 'collation%';
 
 > [!note]- 参考答案
 > 先查询实例地址、数据库、版本、字符集、隔离级别和权限，再看表定义与索引；配置文件与当前连接会话可能不同。
+
+# 排障演练：把身份、权限与配置分开
+
+例：服务显示连上数据库，但查询 `app.orders` 报权限不足。先在**该连接**执行下列只读语句并记录结果，勿粘贴密码或敏感 SQL：
+
+```sql
+SELECT VERSION() AS version, @@hostname AS host, @@port AS port,
+       DATABASE() AS selected_db, USER() AS login_identity,
+       CURRENT_USER() AS matched_account;
+SHOW GRANTS;
+SHOW CREATE TABLE app.orders;
+```
+
+`DATABASE()` 为 NULL 说明没有默认库，不代表服务不存在；使用限定名仍可能成功。`USER()` 和 `CURRENT_USER()` 不同时先检查匹配到的授权账户；`SHOW GRANTS` 不等于应用一定能对任意对象执行任意操作。`SHOW CREATE TABLE` 自身也需要相应权限，失败时找管理员核实，不要临时提权。若 hostname、port 一致也未必是同一个实例（代理、容器和故障切换可能隐藏后端）；结合连接地址、实例 UUID（可查询时 `@@server_uuid`）和部署信息判断。
+
+反例：TCP 探测成功后直接认定 SQL 可用，漏掉 TLS、认证、授权和数据库选择；另一个反例是只改全局变量就断言已有连接已经改变——以具体变量的 GLOBAL/SESSION 作用域和动态性为准，新旧连接分别读取验证。目录变量描述的是服务端，不能在客户端机器按此路径直接删除或复制文件。
+
+练习答案：同 SQL 环境差异至少同时留存实例身份、版本、SQL mode、时区、字符集及 collation、隔离级别、账户、`SHOW CREATE TABLE` 和 `SHOW INDEX`；再以相同参数与数据分布比较执行计划。权限不足时如实标记未查项目，不将缺失项当作一致。

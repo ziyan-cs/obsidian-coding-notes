@@ -39,7 +39,7 @@ if (pthread_mutex_trylock(&mutex) == 0) {
     // 加锁成功
     pthread_mutex_unlock(&mutex);
 } else {
-    // 锁被占用，做其他事
+    // 检查返回码：EBUSY 表示占用，其他错误不可一概忽略
 }
 ```
 
@@ -92,7 +92,7 @@ void *producer(void *arg) {
 
 ### pthread_cond_wait 的原子性
 
-`pthread_cond_wait` 内部做了三件事，且保证原子：
+`pthread_cond_wait` 涉及以下步骤；相对于其他线程获取同一 mutex 后发通知，只有释放锁与进入等待构成原子交接：
 
 1. 释放 mutex
 2. 进入睡眠等待
@@ -169,7 +169,7 @@ std::scoped_lock lock(m1, m2);   // 使用避免死锁的多锁获取算法
 
 `std::scoped_lock`（多锁构造）使用避免死锁的获取算法；它不表示“硬件原子地同时拿到所有锁”，而是保证调用按标准语义避免相互等待。
 
-### 策略三：使用 trylock + 超时（破坏不可剥夺）
+### 策略三：使用 trylock + 退避（主动放弃，破坏占有并等待）
 
 ```c
 while (true) {
@@ -178,7 +178,7 @@ while (true) {
         break;       // 成功拿到两个锁
     }
     pthread_mutex_unlock(&mutex1);   // 拿不到就放弃，重试
-    usleep(rand() % 1000);           // 随机退避，避免活锁
+    /* 有界退避后重试；仍可能活锁或饥饿，需设截止时间 */
 }
 ```
 
@@ -297,3 +297,44 @@ sem_post(&empty);           // 通知生产者
 
 > [!note]- 参考答案
 > 可能是虚假唤醒或其他消费者先取走；等待必须循环检查受同一锁保护的谓词，并定义停止条件以避免永久等待。
+
+# 可运行实验：条件变量保护谓词
+
+消费者在同一把锁下检查 `ready`；`pthread_cond_wait` 相对于另一线程获取该锁并通知，原子释放锁并进入等待，返回时重新取得锁。重新加锁不属于“释放并等待”的原子步骤。信号不储存令牌：如果通知早于等待，已设定的谓词使消费者无需等待。
+
+```c
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t c = PTHREAD_COND_INITIALIZER;
+static int ready, value;
+static void check(int e) { if (e) { fprintf(stderr, "pthread: %s\n", strerror(e)); exit(1); } }
+static void *consumer(void *unused) {
+    (void)unused;
+    check(pthread_mutex_lock(&m));
+    while (!ready) check(pthread_cond_wait(&c, &m));
+    printf("value=%d\n", value);
+    check(pthread_mutex_unlock(&m));
+    return NULL;
+}
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) { puts("notification alone is not a predicate"); return 2; }
+    pthread_t t;
+    check(pthread_create(&t, NULL, consumer, NULL));
+    check(pthread_mutex_lock(&m));
+    value = 42; ready = 1;
+    check(pthread_cond_signal(&c));
+    check(pthread_mutex_unlock(&m));
+    check(pthread_join(t, NULL));
+    check(pthread_cond_destroy(&c)); check(pthread_mutex_destroy(&m));
+    return 0;
+}
+```
+
+`cc -std=c11 -Wall -Wextra -pthread demo.c -o demo && ./demo` 输出 `value=42`；`./demo bad` 输出警告并以 2 退出，展示“只通知而无谓词”的设计被拒绝，而非模拟某个确定的线程调度。实际关闭协议应将 `closed` 纳入同锁谓词并 broadcast；唤醒后仍检查队列及关闭状态。
+
+> [!question]- 自测：信号量与条件变量怎么选？
+> 信号量保存可累积的许可数；条件变量不保存通知，适合等待锁保护的复杂谓词。`sem_wait` 可被信号打断返回 `EINTR`，调用者按关闭策略决定重试；`sem_post` 也须检查失败（如溢出）。

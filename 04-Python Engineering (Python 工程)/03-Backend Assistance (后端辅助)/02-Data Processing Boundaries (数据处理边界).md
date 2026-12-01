@@ -73,6 +73,31 @@ def count_statuses(path: Path, max_endpoints: int = 10_000) -> dict[str, tuple[i
 
 动手验证：准备十行压测 CSV，覆盖缺列、空 endpoint、非法 status 与超过维度上限；手算每个 endpoint 的总数、5xx 数和错误率，再运行对照。随后用百万行输入测量峰值内存。若要报告 p50/p95/p99，还需保存延迟样本或引入明确的精确/近似分位数算法；若聚合状态超限，再比较 SQLite、外部排序或近似算法，而不是直接删除边界。
 
+
+# 用微型样本验证结果
+
+把下面代码接在 `count_statuses` 定义之后运行：临时文件自动清理，三行记录先手算 `/a` 为 2 次、1 次 5xx，`/b` 为 1 次、0 次；然后让状态码非法，验证不会静默计数。
+
+```python
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / 'sample.csv'
+    path.write_text('endpoint,status\n/a,200\n/a,503\n/b,404\n', encoding='utf-8')
+    assert count_statuses(path) == {'/a': (2, 1), '/b': (1, 0)}
+    path.write_text('endpoint,status\n/a,broken\n', encoding='utf-8')
+    try:
+        count_statuses(path)
+    except ValueError as exc:
+        assert 'invalid status' in str(exc)
+    else:
+        raise AssertionError('invalid status must be rejected')
+    print('CSV contract OK')
+```
+
+`enumerate` 的行号是从表头之后开始的**记录序号**，不是包含引号内换行时的物理文件行号；此简化例子不限制字段大小、重复列名或多行字段，也不收集多条坏记录。真实错误报告应采用 `reader.line_num` 说明记录结束时的物理行，按契约处理重复列、超长字段、空白值和额外列，避免将此例直接当作完整清洗器。
+
+
 # 考察题目
 
 ## 1. 动手题
@@ -88,3 +113,10 @@ def count_statuses(path: Path, max_endpoints: int = 10_000) -> dict[str, tuple[i
 
 > [!note]- 参考答案
 > 一次性加载会放大内存和延迟；先定义输入大小、编码、坏行和时间边界，按需流式处理或分块，并用真实规模样本验证。
+
+## 3. 结果自测
+
+上面 `/a` 的 5xx 比例是多少？可以从这两个计数求 p95 吗？
+
+> [!note]- 参考答案
+> 1/2，即 50%；不可以。延迟分位数需要延迟数据或具有明确误差的分位数摘要，状态码计数不含这些信息。

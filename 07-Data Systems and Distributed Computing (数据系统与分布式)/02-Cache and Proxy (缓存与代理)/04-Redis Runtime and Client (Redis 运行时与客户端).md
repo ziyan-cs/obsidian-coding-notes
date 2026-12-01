@@ -54,7 +54,7 @@ Redis 的多数命令执行路径以单线程事件循环为核心；网络 I/O�
        └──────→ (next round → epoll/kqueue)
 ```
 
-**注意：** Redis 6.0+ 的 I/O 线程池只在**读写 socket** 阶段多线程化，**命令执行**仍是单线程。
+**注意：** 以下是 Redis 6 的简化模型；后续版本的 I/O 线程职责可能变化，多数常规命令执行仍以主线程串行为核心，须查目标版本。
 
 ## 为什么单线程还这么快
 
@@ -106,10 +106,10 @@ int aeProcessEvents(aeEventLoop *el, int flags) {
 
 | 问题 | 影响 | 解决方案 |
 |------|------|---------|
-| 单个慢命令阻塞所有 | `KEYS *`、`HGETALL` 大 hash | 用 `SCAN`、`SSCAN` 替代 |
+| 单个慢命令阻塞所有 | `KEYS *`、`HGETALL` 大 hash | 按类型使用 `SCAN`、`HSCAN`、`SSCAN` 等分批迭代 |
 | CPU 密集型操作 | 计算耗时操作的 QPS 下降 | 分布式部署多个实例 |
 | 大 key 操作 | 阻塞时间与 key 大小成正比 | `UNLINK`（异步删除）、拆分大 key |
-| Lua 脚本超时 | 脚本内循环或死循环 | 脚本设执行时间上限 |
+| Lua 脚本超时 | 脚本内循环或死循环 | 限制脚本工作量；超时阈值不等于自动回滚或安全中断 |
 
 ### 什么命令慢
 
@@ -161,8 +161,8 @@ Main Thread                       I/O Threads
 > [!example]- 题型索引
 > | 题型 | 要点 |
 > |------|------|
-> | Redis 为什么快 | 纯内存 + epoll + 单线程无锁 + 数据结构优化 |
-> | 单线程的瓶颈 | 网络 I/O 而非 CPU（除非有大 key 或慢命令） |
+> | Redis 为什么快 | 内存访问、多路复用和数据结构等共同作用；仍需实测 |
+> | 单线程的瓶颈 | 可能是 CPU、网络、慢命令或客户端排队，应测量 |
 > | 什么场景 Redis 不够 | 多核 CPU 无法充分利用 → 开多个实例 |
 > | KEYS 代替方案 | `SCAN 0 MATCH * COUNT 1000` 游标迭代 |
 > | 多线程 I/O 做了什么 | 读请求/写响应多线程，命令执行仍然是单线程 |
@@ -192,6 +192,8 @@ cd hiredis && make && make install
 
 ### 同步 API
 
+> [!warning] 历史示意，非健壮示例：下列命令和 pipeline 未检查空 reply、错误类型和返回值；勿直接运行于生产。
+
 ```cpp
 #include <hiredis/hiredis.h>
 #include <iostream>
@@ -200,7 +202,8 @@ int main() {
     // 连接 Redis（默认 127.0.0.1:6379）
     redisContext *c = redisConnect("127.0.0.1", 6379);
     if (c == NULL || c->err) {
-        std::cerr << "Connection error: " << c->errstr << std::endl;
+        std::cerr << "Connection error: " << (c ? c->errstr : "allocation failed") << std::endl;
+        if (c) redisFree(c);
         return 1;
     }
 
@@ -234,6 +237,8 @@ int main() {
 ```
 
 ### 异步 API（基于 libevent）
+
+> [!warning] 历史结构示意，缺少头文件与错误、生命周期和 reply 类型处理，不是可直接编译运行的完整程序。
 
 ```cpp
 #include <hiredis/async.h>
@@ -344,19 +349,26 @@ public:
 > | 题型 | 要点 |
 > |------|------|
 > | redisCommand 的返回值 | `redisReply*`，用完必须 `freeReplyObject` |
-> | Pipeline 为什么快 | 减少 RTT，一批命令一次发送，一次接收 |
+> | Pipeline 为什么快 | 批量减少等待 RTT；不保证只用一次发送或接收系统调用 |
 > | 连接池的必要性 | TCP 连接建立开销大（三次握手 + 认证） |
 > | 异步 hiredis 依赖 | 需要事件库（libevent/libev） |
 > | 序列化方式 | JSON / protobuf / MessagePack |
 >
 
 > [!tip]- **工程要点**
-> 生产环境推荐使用 Pipeline 批量操作（可提升 5-10 倍吞吐）。注意 Pipeline 无事务性，中间失败不影响后续命令。超时时间设为 200-500ms 较为合理，避免长时间等待。
+> 生产环境推荐使用 Pipeline 批量操作（收益取决于批量大小、RTT 和负载）。注意 Pipeline 无事务性，中间失败不影响后续命令。超时预算由端到端 SLO、网络与服务负载实测决定，避免长时间等待。
 
 >
 >
 
 **参考资料：** 下一步：[05-Nginx Proxy and Load Balancing (Nginx 代理与负载均衡)](<./05-Nginx Proxy and Load Balancing (Nginx 代理与负载均衡).md>)
+
+
+# 客户端故障边界
+
+上面 hiredis 同步/异步和连接池代码仅为历史结构示意，**不可直接投入生产**：应检查每次命令和 `redisGetReply` 的返回值与 reply 类型（包括 NIL/ERROR），空指针不可解引用；断线后的连接不可直接归池。池需要析构关闭、借用超时、RAII 归还和损坏连接重建，且同步 context 不应无保护地并发共享。异步 context 的生命周期和断线回调须遵循所用 hiredis 版本，不能在回调中假设 reply 一定是字符串。
+
+写入超时只表示客户端没有及时收到回复，不表示服务端未执行：重试 `INCR` 可能重复加一。使用业务幂等键与服务端原子去重，或由业务决定是否重试。Pipeline 减少往返但不保证事务，也不保证一次系统调用；失败时部分命令可能已执行。`SCAN` 允许重复、不是快照，调用方应去重并接受并发修改语义。
 
 # 考察题目
 
@@ -373,3 +385,5 @@ public:
 
 > [!note]- 参考答案
 > 可能是网络、连接池、慢命令、服务端阻塞或排队；先量化各段延迟，设置连接和并发上限，再决定降级或重试。
+
+> 相关：[[02-Redis Cache Patterns (Redis 缓存模式)]]

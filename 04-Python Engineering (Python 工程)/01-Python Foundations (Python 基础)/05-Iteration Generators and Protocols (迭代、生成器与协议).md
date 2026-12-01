@@ -45,6 +45,7 @@ def non_empty_lines(path: Path) -> Iterator[str]:
 惰性处理避免把全部输入放进内存，并允许流水线组合：
 
 ~~~python
+lines = ["1", "-2", "3"]
 numbers = (int(line) for line in lines)
 positive = (value for value in numbers if value > 0)
 result = sum(positive)
@@ -81,6 +82,42 @@ def emit(writer: Writer, message: str) -> None:
 练习：实现逐行读取访问日志的生成器，返回解析成功记录；非法行写入单独错误报告。用十行样例和一个大文件验证内存不会随输入线性增长。
 
 **参考资料：** [Python Tutorial: Iterators and Generators](https://docs.python.org/3/tutorial/classes.html#iterators) · [itertools](https://docs.python.org/3/library/itertools.html)
+
+# 按需推进与提前关闭：完整实验
+
+`iter` 获得迭代器，`next` 推进一次；耗尽时抛 `StopIteration`，`for` 把它当正常结束。调用生成器函数时不执行函数体，首次推进后才开始执行；提前 `break` 本身不保证关闭仍被引用的生成器。用 `closing` 为有 `close()` 的生成器提供确定的退出边界：
+
+```python
+from contextlib import closing
+
+events = []
+def source():
+    events.append("open")
+    try:
+        yield 10
+        yield 20
+    finally:
+        events.append("close")
+
+gen = source()
+assert events == []
+with closing(gen) as stream:
+    assert next(stream) == 10
+    assert events == ["open"]
+assert events == ["open", "close"]
+assert list(gen) == []
+
+it = iter([1])
+assert next(it) == 1
+try:
+    next(it)
+except StopIteration:
+    pass
+else:
+    raise AssertionError("耗尽后应停止")
+```
+
+这里用事件模拟资源，不表示创建生成器时已打开文件。若生成器从未开始，`close()` 不会运行尚未进入的 `finally`；本来资源也尚未在函数体内获取。`closing` 不适用于没有 `close()` 的任意 iterable。
 
 # 考察题目
 

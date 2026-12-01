@@ -174,7 +174,7 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
 ## read / write / recv / send
 
 - `read/write` 是通用文件操作，`recv/send` 是 socket 专用，支持额外 flags
-- `read` / `recv` **返回 0**：对端已对该方向 orderly shutdown（通常收到 FIN）；`write` / `send` 的 0 语义不同，仍须按调用与 errno 处理
+- 非零长度的 `read` / `recv` **返回 0**：对端已对该方向 orderly shutdown（通常收到 FIN）；`write` / `send` 的 0 语义不同，仍须按调用与 errno 处理
 - **返回值 = -1**：出错，检查 `errno`
 
 ```cpp
@@ -342,7 +342,7 @@ setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,   &cnt,   sizeof(cnt));
 |      | SO_KEEPALIVE | 应用层心跳      |
 | ---- | ------------ | ---------- |
 | 实现   | 内核自动         | 应用自行发送心跳包  |
-| 灵活性  | 低（全局参数）      | 高（可按连接定制）  |
+| 灵活性  | 可使用全局默认值或逐 socket 配置      | 高（可按连接定制）  |
 | 检测粒度 | TCP 连接存活     | 应用进程是否正常响应 |
 | 推荐场景 | 兜底保障         | 生产环境主要机制   |
 
@@ -365,3 +365,44 @@ setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,   &cnt,   sizeof(cnt));
 
 > [!note]- 参考答案
 > 保存未写字节及偏移，在可写时续写；设置输出缓冲上限和背压，处理 EAGAIN、连接关闭与错误，不能丢弃剩余数据。
+
+## 3. 预测题
+
+```c
+listen(fd, 128);   // 服务端在 accept 之前，客户端已经完成三次握手
+```
+
+1. 客户端 `connect` 成功时，服务端应用还没 `accept`——这两件事矛盾吗？连接此刻在内核的哪里？
+2. `listen` 的 backlog 满了，新连接会发生什么？
+
+> [!note]- 判分锚
+> 不矛盾：握手由内核完成，连接先进已完成队列，`accept` 只是把它取出来交给应用；队列满时行为取决于内核状态与配置，可能出现丢弃、重传、超时或复位，不能一概而论。答“必须先 accept 才能完成握手”记 L2。
+
+## 4. 迁移题
+
+非阻塞服务里，同一个 `EPOLLIN` 事件可能对应三种完全不同的情况：
+
+1. `read` 返回 0 意味着什么？和 `EAGAIN` 的区别在哪？
+2. 谁负责 `close` 这个 fd？事件循环里最容易漏的一步是什么？
+
+> [!note]- 判分锚
+> 非零长度读取返回 0 是对端发送方向 EOF；停止读并依协议处理残余请求和待发响应，允许半关闭时不必立即 `close`；`EAGAIN` 只是暂时没数据，保留关注。所有权要在连接对象里明确，漏掉的一方会泄漏 fd；`close` 后再 `epoll_ctl` 同一 fd 也是常见错误。
+
+## 可实测：非阻塞读取与半关闭
+
+以下是完整 Python 3 小实验，保存为 `demo.py` 后运行 `python3 demo.py`。预期：暂不可读；EOF 后仍可回复。这里用 Unix socketpair 演示流与半关闭，不是 TCP 握手测试。
+
+```python
+import socket
+x, y = socket.socketpair()
+try:
+    x.setblocking(False)
+    try: x.recv(1)
+    except BlockingIOError: print("暂不可读")
+    y.sendall(b"hi"); y.shutdown(socket.SHUT_WR)
+    assert x.recv(2) == b"hi" and x.recv(1) == b""
+    x.sendall(b"ok"); assert y.recv(2) == b"ok"
+    print("EOF 后仍可回复")
+finally:
+    x.close(); y.close()
+```

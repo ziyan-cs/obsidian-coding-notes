@@ -71,7 +71,7 @@ type Service struct {
 
 # 契约、数据与不变量
 
-请求与响应必须先写出来，再写 handler：
+请求与响应必须先写出来，再写 handler；下面的日期仅作格式示例，实际请求需使用符合业务规则的未来时间：
 
 ```http
 POST /v1/links
@@ -218,3 +218,49 @@ go test -run Integration -count=1 ./tests/integration/...
 
 > [!note]- 参考答案
 > 干净环境可启动、配置和依赖可复现，接口及错误路径有测试，能优雅关闭，并在 README 写明演示步骤和已知限制。
+
+
+# 初学者动手：过期边界与可控时钟
+
+先把时间作为参数注入，避免测试靠 `Sleep` 等待。以下完整文件 `expiry_test.go` 可在已初始化 module 的空目录运行 `go test -v`；它仅演示过期规则，不是完整 HTTP 服务或数据库实现。
+
+```go
+package practice
+
+import (
+    "testing"
+    "time"
+)
+
+// nil 表示没有到期时间；到达 expires 即视为过期。
+func expired(now time.Time, expires *time.Time) bool {
+    return expires != nil && !now.Before(*expires)
+}
+func TestExpired(t *testing.T) {
+    deadline := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+    for _, tc := range []struct { name string; now time.Time; expires *time.Time; want bool }{
+        {"before", deadline.Add(-time.Nanosecond), &deadline, false},
+        {"at deadline", deadline, &deadline, true},
+        {"after", deadline.Add(time.Second), &deadline, true},
+        {"no expiry", deadline, nil, false},
+    } {
+        t.Run(tc.name, func(t *testing.T) {
+            if got := expired(tc.now, tc.expires); got != tc.want {
+                t.Fatalf("expired=%v want %v", got, tc.want)
+            }
+        })
+    }
+}
+```
+
+服务与缓存命中路径都必须以同一规则检查 `expires_at`；缓存 TTL 不能超过记录剩余寿命，但仍需检查绝对过期时间，避免时钟偏差或旧缓存导致过期后跳转。应用实例应同步时钟；时间精度和序列化取舍需和数据库一致。缓存失效/数据库更新之间可能存在陈旧窗口，若今后支持修改或删除，必须另定一致性策略。
+
+## 设计中容易漏掉的约束
+
+- MySQL 的 `VARCHAR` 唯一索引是否区分大小写由列排序规则决定：若 `a` 和 `A` 是不同短码，应使用适合该字符集的大小写敏感/二进制排序规则，并在真实数据库测试；否则就统一限制短码字符集。
+- 创建请求超时不意味着事务失败。客户端重试创建时，仅重试随机短码碰撞不能防止生成两条不同记录；需要客户端幂等键、持久唯一约束和结果复用策略。
+- `http/https` 与合法 host 需要解析验证；重定向到用户提交的外站本身是开放跳转，需依据产品的滥用风险制定域名策略。若服务还要主动抓取目标 URL，则额外防护 SSRF、重定向和内网地址，不能只检查 scheme。
+- 关闭前 readiness 变为失败后，流量摘除存在传播延迟，应按部署环境安排等待；`Shutdown` 等待活跃 HTTP 连接，但不会自动等待应用另起的后台任务，也不会自动强制取消所有在途 handler。
+
+> [!question]- 自测：缓存命中但目标已经过期怎么办？创建请求超时能直接重试吗？
+> 不重定向，按契约返回过期响应并清理或忽略旧缓存。超时可能发生在提交之后；只有建立幂等键与结果复用等机制，或先通过可靠业务标识核实结果后才能安全重试。

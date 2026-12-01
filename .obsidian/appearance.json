@@ -1,14 +1,16 @@
 {
-  "enabledCssSnippets": [],
+  "enabledCssSnippets": [
+    "sprout-reading"
+  ],
   "cssTheme": "",
   "accentColor": "",
   "theme": "obsidian",
   "nativeMenus": true,
-  "monospaceFontFamily": "",
-  "baseFontSizeAction": true,
+  "monospaceFontFamily": "Maple Mono NF CN, JetBrains Mono, DejaVu Sans Mono, monospace",
+  "baseFontSizeAction": false,
   "baseFontSize": 19,
-  "interfaceFontFamily": "",
-  "textFontFamily": "",
+  "interfaceFontFamily": "Noto Sans CJK SC,sans-serif",
+  "textFontFamily": "Noto Sans CJK SC,sans-serif",
   "showRibbon": false,
   "showViewHeader": true
 }

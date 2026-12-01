@@ -9,7 +9,7 @@ tags: [language/cpp, topic/type-systems]
 
 # 为什么 `T&&` 有时能接收左值
 
-只有 `T` 在该位置**由实参推导**时，`T&&` 才是转发引用（forwarding reference，也常叫 universal reference）。`std::vector<int>&&` 中类型已确定，是普通右值引用；类模板成员里固定的 `T&&` 也未必是转发引用。
+函数模板参数形如 `T&&`，且 `T` 是该函数模板中由实参推导的无 cv 限定类型参数时，它才是转发引用（forwarding reference，也常叫 universal reference）。例如 `const T&&` 即使推导 `T` 也不是转发引用。`std::vector<int>&&` 中类型已确定，是普通右值引用；类模板成员里固定的 `T&&` 也未必是转发引用。
 
 | 调用实参 | `T` 推导为 | 折叠后参数类型 |
 | --- | --- | --- |
@@ -86,6 +86,33 @@ static_assert(std::is_same_v<decltype(forward_call(by_ref)), int&>);
 > 只有下游 API 真正区分左值/右值时，才需要转发引用。普通只读借用优先用 `const T&` 或合适的视图；需要转移所有权时把参数契约写明确。转发不是性能咒语。
 
 参考：[标准草案：`std::forward`](https://eel.is/c++draft/forward)、[`decltype` 规则](https://eel.is/c++draft/dcl.type.decltype)。
+
+# 实战：包装器不能把左值偷走
+
+C++17 下比较正确转发与无条件移动；返回数字表示选中的重载，并不实际改变输入。
+
+```cpp
+#include <cassert>
+#include <utility>
+int pick(int&) { return 1; }
+int pick(int&&) { return 2; }
+template<class T> int relay(T&& x) { return pick(std::forward<T>(x)); }
+template<class T> int wrong(T&& x) { return pick(std::move(x)); }
+int main() {
+    int n = 7;
+    assert(relay(n) == 1 && relay(7) == 2);
+    assert(wrong(n) == 2);
+}
+```
+
+如果右值重载实际会消费资源，`wrong(n)` 就可能改变调用方的 `n` 所代表的对象。转发同一右值两次也危险：第一次调用可能已经消费它，第二次只能依赖下游类型的移动后契约。
+
+## 自测：先推导再运行
+
+传左值 n 时 relay(n) 和 wrong(n) 各返回多少？
+
+> [!note]- 核对答案
+> 分别为 1 和 2。forward 保留左值类别；move 无条件产生将亡值并选择右值重载。
 
 # 考察题目
 

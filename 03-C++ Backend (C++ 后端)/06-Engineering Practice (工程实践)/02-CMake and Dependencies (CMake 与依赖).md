@@ -114,6 +114,12 @@ target_link_libraries(app PRIVATE fmt::fmt)
 
 **参考资料：** [03-Exceptions and Debugging (异常与调试)](<./03-Exceptions and Debugging (异常与调试).md>)
 
+# 用失败实验理解传播
+
+对前述 `greeter` 项目做单变量实验：先干净构建记录成功；再仅将 include 目录的 `PUBLIC` 改为 `PRIVATE`，重新配置并构建。库自身仍能找到头文件，但 `app` 编译 `main.cpp` 时不再继承该目录，预期报找不到 `demo/greeter.hpp`。若本机其他 include 路径恰好包含它，错误会被掩盖；使用独立构建目录并检查实际编译命令。
+
+恢复 `PUBLIC` 后，在公共头文件中声明的 `greet` 若不再有参与链接的定义，`main.cpp` 仍可编译，最终链接才报未定义引用。两次实验分别验证**编译使用要求**与**链接符号定义**，不要把缺头文件和缺库混为一谈。`INTERFACE` 适合仅向消费者传递要求的接口目标；导出的库还须正确声明安装后的依赖及 include 路径。
+
 # 考察题目
 
 ## 1. 动手题
@@ -129,3 +135,12 @@ CMake 中库能编译，使用它的程序却缺头文件或链接库，问题�
 
 > [!note]- 参考答案
 > 依赖没有正确写在 target 上或 PUBLIC/PRIVATE 传播范围不对；从干净构建验证下游目标的 include 和链接要求。
+
+> 相关：[[02-CMake Dependencies (CMake 依赖)]]
+
+## 3. 传播与失败阶段
+
+将前述 greeter 的 include 路径从 PUBLIC 改成 PRIVATE，哪一个目标先可能失败？恢复后删掉 `greeter.cpp` 中 `greet` 的定义，又在哪里失败？
+
+> [!note]- 参考答案
+> 通常 `app` 编译时找不到公共头文件，库自身仍可找到；恢复后调用可编译，但最终链接缺少定义。若环境额外提供了该头文件，第一种失败可能被掩盖，应检查编译命令并隔离构建环境。

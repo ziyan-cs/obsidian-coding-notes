@@ -77,6 +77,33 @@ def replace_text(target: Path, content: str) -> None:
 
 实现 `update_config.py <path>`：读取并校验 JSON 配置，`--dry-run` 展示差异；正式写入时先在目标目录创建临时文件，再替换原文件。测试非法 JSON、目标目录不存在和写入中断，确认旧文件仍可读取、临时文件被清理。若再扩展为日志汇总，应逐行处理并对聚合维度设上限。
 
+# 实操：校验、CSV 和带时区时间
+
+读取是“字节解码 → 解析 → 业务校验”三层：格式正确不代表端口或日期符合业务。以下在临时目录运行，不覆盖用户文件；CSV 每列默认仍是字符串，`fromisoformat` 的输入须带偏移才是 aware。
+
+```python
+import csv
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "events.csv"
+    with path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["at", "count"])
+        writer.writeheader()
+        writer.writerow({"at": "2025-01-02T08:00:00+08:00", "count": "2"})
+    with path.open(encoding="utf-8", newline="") as f:
+        row = next(csv.DictReader(f))
+    at = datetime.fromisoformat(row["at"])
+    assert at.utcoffset() is not None
+    assert at.astimezone(timezone.utc).isoformat() == "2025-01-02T00:00:00+00:00"
+    assert int(row["count"]) == 2
+    print("csv and time: ok")
+```
+
+路径边界的常用检查是 `candidate.resolve().is_relative_to(root.resolve())`，不要用字符串前缀（`/data2` 不是 `/data` 子目录）；它仍不能消除检查与打开之间的竞态。`replace_text` 替换的是目录项，新文件的权限和属主未必与原文件相同，不能当作保留元数据的实现；`flush` 也不等于 `fsync`。
+
 # 考察题目
 
 ## 1. 实现：配置读取与异常链

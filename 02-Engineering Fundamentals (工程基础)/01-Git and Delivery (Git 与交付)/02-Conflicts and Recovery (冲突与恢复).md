@@ -157,3 +157,34 @@ tag 指向源码版本，不等于制品已经经过同一构建、签名和发�
 
 > [!note]- 参考答案
 > 冲突是两边语义需人工整合；先看状态、两侧意图与未提交改动，再编辑并运行测试。恢复前确认 reset、restore、revert 的目标和影响范围。
+
+> 相关：[[03-Incident Response Chaos and Recovery (事故响应、混沌与恢复)]]
+
+# 具体冲突：保留两侧意图
+
+假设 base 的折扣率是 `0`，当前侧将其改为 `0.1` 以支持促销，另一侧改为 `0.05` 以支持会员。Git 无法从同一行判断业务规则；先询问规则，例如「会员在促销期间取较大折扣、不能叠加」，再写出 `max(promotion, member)`，测试仅促销、仅会员、两者皆有及均无。这个规则只是示例，不能由冲突标记自动推导。
+
+```text
+ <<<<<<< HEAD
+ rate = 0.1
+ =======
+ rate = 0.05
+ >>>>>>> feature
+```
+
+`git status` 中 unmerged 路径需要逐个解决；可用 `git show :1:path`、`:2:path`、`:3:path` 查看 base、ours、theirs（对应阶段存在时）。rebase 时 ours 是正在重放到的上游侧，theirs 是正在重放的提交侧，容易与日常分支直觉相反。不是每种冲突都有三个阶段，例如新增/删除冲突可能缺少某一阶段。按实际正在进行的操作，仅执行上面三条 `--continue` 中相应的一条。
+
+## 操作前后：三个容易混淆的情况
+
+- `git restore --staged file` 默认取 HEAD 恢复 index，不改变工作区；初始提交尚不存在时需使用其他方式取消暂存。
+- `git reset --hard <commit>` 作用于已跟踪内容并移动当前分支（分离 HEAD 时移动 HEAD）；若未跟踪文件/目录妨碍写入目标跟踪路径，也可能被删除。先在仓库外备份**工作区和暂存内容**；单独建 rescue 分支只能保住已提交对象，不能保住未提交内容。
+- `git revert <commit>` 可能冲突，需解决并 `git revert --continue`；撤销某次提交不保证与其相关的后续提交也被撤销。对 merge 使用 `-m 1` 前，先用 `git show --no-patch --pretty=raw <merge>` 确认父序，再决定保留哪一侧为主线。
+
+`git stash push -u` 包含未跟踪文件但不含 ignored；`-a` 才包括 ignored，可能收集大量构建产物或敏感文件。stash apply 也可能冲突；先检查 `git status`，不要在不清楚当前未提交修改时覆盖。
+
+## 自测答案
+
+1. 文本可合并不代表跨文件不变量、接口或业务语义仍正确。
+2. `git restore --staged -- file` 取消暂存；`git restore -- file` 用 index 覆盖工作区，会丢弃该文件未暂存修改。
+3. revert 追加反向提交，保留他人依赖的公共历史；仍需处理后续依赖和冲突。
+4. reflog 记录本地引用移动，可为尚未清理的提交建立救援引用，但有过期时间且不含未提交工作，也不跨克隆同步。

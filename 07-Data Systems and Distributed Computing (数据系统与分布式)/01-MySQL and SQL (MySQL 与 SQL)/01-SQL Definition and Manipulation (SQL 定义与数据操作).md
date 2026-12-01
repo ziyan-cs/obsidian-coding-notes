@@ -62,7 +62,7 @@ SHOW CREATE TABLE [表名];
 CREATE TABLE [表名] (
     id INT PRIMARY KEY AUTO_INCREMENT,
     name VARCHAR(50) NOT NULL,
-    age INT,
+    age INT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 修改表的字段集与校验规则
@@ -90,10 +90,10 @@ ALTER TABLE [表名] ADD COLUMN [字段名] [类型] [NOT NULL/DEFAULT/COMMENT];
 ALTER TABLE [表名] ADD COLUMN [字段名] [类型] COMMENT '字段说明';
 
 -- 示例2：在指定字段后添加
-ALTER TABLE [表名] ADD COLUMN [字段名] [类型] AFTER [指定字段名] COMMENT '邮箱';
+ALTER TABLE [表名] ADD COLUMN [字段名] [类型] COMMENT '邮箱' AFTER [指定字段名];
 
 -- 示例3：添加到表开头
-ALTER TABLE [表名] ADD COLUMN [字段名] [类型] FIRST COMMENT '身份证号';
+ALTER TABLE [表名] ADD COLUMN [字段名] [类型] COMMENT '身份证号' FIRST;
 
 -- 修改字段类型
 ALTER TABLE [表名] MODIFY COLUMN [字段名] [新类型];
@@ -256,3 +256,24 @@ SELECT ROW_COUNT() AS affected_rows;
 
 > [!note]- 参考答案
 > 确认目标实例和筛选条件，在事务或备份策略支持下先 SELECT 核对影响范围；理解 DDL 与 DML 的提交和锁行为，保留恢复路径。
+
+> 相关：[[01-SQL Access and Transactions (SQL 访问与事务)]]
+
+# 实验：约束失败与事务边界
+
+以下实验只用于隔离的测试库；每个代码块为连续脚本的一部分。方括号速查是占位语法，不是可直接执行的 SQL。先建表，再开始事务，避免 MySQL DDL 隐式提交混淆结果。
+
+```sql
+CREATE TABLE lab_user (id INT PRIMARY KEY, email VARCHAR(100) NOT NULL UNIQUE);
+CREATE TABLE lab_order (id INT PRIMARY KEY, user_id INT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES lab_user(id));
+START TRANSACTION;
+INSERT INTO lab_user VALUES (1, 'a@example.test');
+INSERT INTO lab_order VALUES (10, 1);
+```
+
+在同一会话执行反例 `INSERT INTO lab_order VALUES (11, 99);`：外键错误，**该语句**失败，并不意味着整个事务自动回滚。显式执行 `ROLLBACK;`，随后 `SELECT COUNT(*) FROM lab_user;` 和 `SELECT COUNT(*) FROM lab_order;` 均应为 0。客户端若配置遇错退出，需在仍存活的原连接回滚；不要把客户端退出行为与服务端语义混为一谈。MySQL 的死锁等错误可能回滚整个事务，需按错误类型处理。
+
+练习参考设计：订单设 `order_id` 主键、`(merchant_id, request_id)` 唯一；订单项以 `(order_id, line_no)` 唯一并引用订单；支付尝试以支付渠道请求号唯一。金额用整数分并约束非负，状态只允许定义的枚举值。唯一键能阻止数据库内重复记录，不自动保证外部支付只扣一次：调用渠道时也要传稳定幂等键，超时后查询/对账再重试。MySQL 8.0.16 起才强制执行 CHECK；唯一列为 NULL 时可有多个 NULL，因此业务幂等键应 NOT NULL。对并发状态更新可用 `UPDATE ... WHERE id=? AND status='pending'`，检查受影响行数，避免覆盖他人结果。
+
+`CREATE TABLE ... LIKE` 不复制外键；表默认字符集修改也不转换现有列，转换需评估 `CONVERT TO CHARACTER SET` 的锁、数据和索引影响。上面的自连接去重不会匹配 NULL；子查询从同一目标表删除的写法可能触发 MySQL 1093，需在目标版本验证并使用适当的物化派生表或自连接。

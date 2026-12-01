@@ -21,7 +21,7 @@ RBAC 权限按 namespace、资源和动词拆分，避免通配符。人类管�
 - 限制 CPU、内存、进程数和临时存储。
 - 不把 Docker socket、宿主机目录或特权模式暴露给普通工作负载。
 
-签名与扫描证明来源和已知风险，不证明镜像没有漏洞；运行时配置错误同样可能绕过构建阶段控制。
+正确验证制品签名及签名者身份可帮助确认来源和完整性，扫描用于发现部分已知风险，两者都不证明镜像没有漏洞；运行时配置错误同样可能绕过构建阶段控制。
 
 # Kubernetes 边界
 
@@ -37,7 +37,7 @@ Kubernetes 的 ServiceAccount token 不等于云角色；若需要云 API，应�
 
 容器基线包括非 root、只读根文件系统、删除 capabilities、seccomp、资源限制和受控卷。镜像固定 digest、扫描并验证来源；admission policy 阻止特权、hostPath、hostNetwork 和未批准 registry。NetworkPolicy 需要同时验证入口和出站，且不能替代应用身份授权。
 
-实验：用普通 Pod 尝试读取其他 namespace Secret、访问 metadata、创建特权容器和连接未授权服务；预期由 RBAC、网络、admission 与云 IAM 分层阻断，并产生审计事件。
+实验：用普通 Pod 尝试读取其他 namespace Secret、访问 metadata、创建特权容器和连接未授权服务；预期由已正确配置的 RBAC、网络、admission 与云 IAM 分层阻断；分别验证审计或网络遥测是否已启用及有无证据。
 
 参考：[Kubernetes Security Checklist](https://kubernetes.io/docs/concepts/security/security-checklist/)。
 
@@ -50,6 +50,26 @@ Kubernetes 的 ServiceAccount token 不等于云角色；若需要云 API，应�
 5. 节点或容器逃逸时还有哪些隔离层？
 
 **参考资料：** [Kubernetes Security](https://kubernetes.io/docs/concepts/security/) · [Kubernetes RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
+
+
+## 例子：身份与网络分别判断
+
+假设订单 Pod 调用库存 Pod：入口和出口策略都允许连接，只说明网络可达；库存服务仍须验证调用者身份并检查其是否能读取该资源。反之，身份有权但网络拒绝，连接仍失败。以下是简化的本地逻辑模型，不是 Kubernetes 或 IAM 策略求值器：
+
+```python
+def request(egress, ingress, authenticated, authorized):
+    return egress and ingress and authenticated and authorized
+assert request(True, True, True, True)
+assert not request(False, True, True, True)
+assert not request(True, True, True, False)
+print('允许、网络拒绝、授权拒绝：符合预期')
+```
+
+默认无选中策略时 Pod 对相应方向不隔离；多个选中策略的允许规则取并集，不是后写规则覆盖前者。两端分别受出口和入口约束时须同时允许；DNS 等必要出口也需明确考虑。标准 NetworkPolicy 不提供事件日志，节点流量等存在例外，metadata 防护依云平台和插件实现，不能只凭一条策略假定有效。[官方 NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) 描述了这些限制。
+
+Secret 的 Base64 不是加密；上游 Kubernetes 默认 etcd 未加密，发行版或托管服务配置可能不同。应检查实际加密配置和密钥保护。能在 namespace 创建 Pod 的主体通常可通过挂载间接读取该 namespace 的 Secret，不能只检查 `get secret`；`list`/`watch` 也会暴露数据。见 [Kubernetes Secret 安全说明](https://kubernetes.io/docs/concepts/configuration/secret/)。
+
+演练仅在明确授权、隔离的测试集群进行；逐项记录实际策略、拒绝证据和审计配置。网络拒绝日志需网络插件或其他遥测支持，RBAC/admission/云 IAM 的审计也需分别配置，不能保证每次拒绝自动产生事件。
 
 # 考察题目
 
@@ -66,3 +86,5 @@ Kubernetes 的 ServiceAccount token 不等于云角色；若需要云 API，应�
 
 > [!note]- 参考答案
 > 不能。镜像扫描只覆盖已知问题的一部分；运行身份、文件系统、网络和云权限应最小化，并验证凭据暴露与逃逸边界。
+
+> 相关：[[01-Container Images and Runtime (容器镜像与运行时)]]
