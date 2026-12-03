@@ -6,11 +6,11 @@
   "accentColor": "",
   "theme": "obsidian",
   "nativeMenus": true,
-  "monospaceFontFamily": "Maple Mono NF CN, JetBrains Mono, DejaVu Sans Mono, monospace",
+  "monospaceFontFamily": "JetBrains Mono,Maple Mono NF CN",
   "baseFontSizeAction": false,
   "baseFontSize": 19,
-  "interfaceFontFamily": "Noto Sans CJK SC,sans-serif",
-  "textFontFamily": "Noto Sans CJK SC,sans-serif",
+  "interfaceFontFamily": "",
+  "textFontFamily": "Adwaita Sans,Noto Sans CJK SC",
   "showRibbon": false,
   "showViewHeader": true
 }
